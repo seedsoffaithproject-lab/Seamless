@@ -1,0 +1,6 @@
+{
+  "name": "NexusPlan AI",
+  "description": "Multi-project planning workspace with category-specific workflows, kanban boards, and AI-powered planning & pre-mortem risk analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,386 @@
+import type {
+  CreativePresetDetails,
+  EventPresetDetails,
+  OtherPresetDetails,
+  PresetDetailsByCategory,
+  Project,
+  ProjectBudget,
+  ProjectCategory,
+  ProjectPresetDetails,
+  ProjectStatus,
+  TaskPriority,
+  TaskPresetDetails,
+  TaskStatus,
+} from '../types/project';
+
+export interface CategoryMeta {
+  id: ProjectCategory;
+  label: string;
+  description: string;
+  sidekickLabel: string;
+  sidekickSubtitle: string;
+  textAccent: string;
+  bgTint: string;
+  borderAccent: string;
+  progressFill: string;
+  activeTabClass: string;
+}
+
+export const CATEGORIES: ProjectCategory[] = ['Event', 'Creative', 'Project', 'Task', 'Other'];
+
+export const PROJECT_STATUSES: ProjectStatus[] = ['Planning', 'In Progress', 'On Hold', 'Completed'];
+
+export const TASK_PRIORITIES: TaskPriority[] = ['Low', 'Medium', 'High', 'Urgent'];
+
+export const TASK_STATUS_COLUMNS: { id: TaskStatus; label: string }[] = [
+  { id: 'todo', label: 'To Do' },
+  { id: 'in_progress', label: 'In Progress' },
+  { id: 'done', label: 'Done' },
+];
+
+export const CATEGORY_META: Record<ProjectCategory, CategoryMeta> = {
+  Event: {
+    id: 'Event',
+    label: 'Event',
+    description: 'Conferences, launches, dinners, and live schedules',
+    sidekickLabel: 'Generate Run-of-Show',
+    sidekickSubtitle: 'Minute-by-minute timeline & vendor checklist',
+    textAccent: 'text-purple-600 dark:text-purple-400',
+    bgTint: 'bg-purple-50 dark:bg-purple-950/50',
+    borderAccent: 'border-purple-200 dark:border-purple-800/70',
+    progressFill: 'bg-purple-600 dark:bg-purple-400',
+    activeTabClass: 'bg-purple-600 text-white dark:bg-purple-500',
+  },
+  Creative: {
+    id: 'Creative',
+    label: 'Creative',
+    description: 'Video shoots, editorial pieces, music, and design',
+    sidekickLabel: 'Creative Brief & Hook Polisher',
+    sidekickSubtitle: 'Titles, hooks, concepts & outline beats',
+    textAccent: 'text-rose-600 dark:text-rose-400',
+    bgTint: 'bg-rose-50 dark:bg-rose-950/50',
+    borderAccent: 'border-rose-200 dark:border-rose-800/70',
+    progressFill: 'bg-rose-600 dark:bg-rose-400',
+    activeTabClass: 'bg-rose-600 text-white dark:bg-rose-500',
+  },
+  Project: {
+    id: 'Project',
+    label: 'Project',
+    description: 'Product launches, engineering sprints, and initiatives',
+    sidekickLabel: 'Draft Stakeholder Update',
+    sidekickSubtitle: 'Executive summary, milestones & risks',
+    textAccent: 'text-blue-600 dark:text-blue-400',
+    bgTint: 'bg-blue-50 dark:bg-blue-950/50',
+    borderAccent: 'border-blue-200 dark:border-blue-800/70',
+    progressFill: 'bg-blue-600 dark:bg-blue-400',
+    activeTabClass: 'bg-blue-600 text-white dark:bg-blue-500',
+  },
+  Task: {
+    id: 'Task',
+    label: 'Task',
+    description: 'Focused deliverables, errands, and deep-work blocks',
+    sidekickLabel: '5-Minute Micro-Step Breaker',
+    sidekickSubtitle: 'Low-friction starter steps to build momentum',
+    textAccent: 'text-emerald-600 dark:text-emerald-400',
+    bgTint: 'bg-emerald-50 dark:bg-emerald-950/50',
+    borderAccent: 'border-emerald-200 dark:border-emerald-800/70',
+    progressFill: 'bg-emerald-600 dark:bg-emerald-400',
+    activeTabClass: 'bg-emerald-600 text-white dark:bg-emerald-500',
+  },
+  Other: {
+    id: 'Other',
+    label: 'Other',
+    description: 'Custom workflows with flexible user-defined fields',
+    sidekickLabel: 'Suggest Custom Structure',
+    sidekickSubtitle: 'Tailored milestones & tracking fields',
+    textAccent: 'text-amber-600 dark:text-amber-400',
+    bgTint: 'bg-amber-50 dark:bg-amber-950/50',
+    borderAccent: 'border-amber-200 dark:border-amber-800/70',
+    progressFill: 'bg-amber-600 dark:bg-amber-400',
+    activeTabClass: 'bg-amber-600 text-white dark:bg-amber-500',
+  },
+};
+
+export function createDefaultBudget(enabled = false, totalBudget = 0): ProjectBudget {
+  return {
+    enabled,
+    totalBudget,
+    items: [],
+  };
+}
+
+export function createDefaultPresetDetails(category: ProjectCategory): PresetDetailsByCategory {
+  switch (category) {
+    case 'Event':
+      return {
+        eventDateTime: '',
+        venueLocation: '',
+        estimatedGuestCount: '',
+        themeDressCode: '',
+        keyVendorsContacts: '',
+      } satisfies EventPresetDetails;
+    case 'Creative':
+      return {
+        mediumFormat: '',
+        targetAudiencePlatform: '',
+        moodAestheticKeywords: '',
+        deliverableSpecsDimensions: '',
+        hardPublishingDeadline: '',
+      } satisfies CreativePresetDetails;
+    case 'Project':
+      return {
+        objectiveScopeSummary: '',
+        startDate: '',
+        targetLaunchDate: '',
+        leadOwnerStakeholders: '',
+        primarySuccessMetric: '',
+        riskLevel: 'Medium',
+      } satisfies ProjectPresetDetails;
+    case 'Task':
+      return {
+        priorityLevel: 'Medium',
+        dueDateTime: '',
+        estimatedTimeHours: '',
+        contextLocation: '',
+        blockingPrerequisiteNotes: '',
+      } satisfies TaskPresetDetails;
+    case 'Other':
+      return {
+        generalGoalPurpose: '',
+        targetCompletionDate: '',
+        customField1Label: 'Custom Field 1',
+        customField1Value: '',
+        customField2Label: 'Custom Field 2',
+        customField2Value: '',
+        freeformNotes: '',
+      } satisfies OtherPresetDetails;
+  }
+}
+
+export function getProjectTargetDate(project: Project): string {
+  const details = project.presetDetails;
+  switch (project.category) {
+    case 'Event': {
+      const d = details as EventPresetDetails;
+      return d.eventDateTime?.trim() || 'Date TBD';
+    }
+    case 'Creative': {
+      const d = details as CreativePresetDetails;
+      return d.hardPublishingDeadline?.trim() || 'Deadline TBD';
+    }
+    case 'Project': {
+      const d = details as ProjectPresetDetails;
+      return d.targetLaunchDate?.trim() || 'Launch TBD';
+    }
+    case 'Task': {
+      const d = details as TaskPresetDetails;
+      return d.dueDateTime?.trim() || 'Due TBD';
+    }
+    case 'Other': {
+      const d = details as OtherPresetDetails;
+      return d.targetCompletionDate?.trim() || 'Target TBD';
+    }
+  }
+}
+
+export function getProjectProgress(project: Project): {
+  completed: number;
+  total: number;
+  percent: number;
+} {
+  const total = project.tasks.length;
+  if (total === 0) {
+    return { completed: 0, total: 0, percent: 0 };
+  }
+  const completed = project.tasks.filter((t) => t.status === 'done').length;
+  const percent = Math.round((completed / total) * 100);
+  return { completed, total, percent };
+}
+
+export function getBudgetSummary(budget: ProjectBudget): {
+  totalBudget: number;
+  totalEstimated: number;
+  totalSpent: number;
+  remaining: number;
+  percentSpent: number;
+  isOverBudget: boolean;
+  isNearLimit: boolean;
+} {
+  const totalBudget = Number(budget.totalBudget) || 0;
+  const totalEstimated = budget.items.reduce(
+    (sum, item) => sum + (Number(item.estimatedCost) || 0),
+    0,
+  );
+  const totalSpent = budget.items.reduce(
+    (sum, item) => sum + (Number(item.actualCost) || 0),
+    0,
+  );
+  const remaining = totalBudget - totalSpent;
+  const percentSpent =
+    totalBudget > 0 ? Math.round((totalSpent / totalBudget) * 100) : totalSpent > 0 ? 100 : 0;
+
+  return {
+    totalBudget,
+    totalEstimated,
+    totalSpent,
+    remaining,
+    percentSpent,
+    isOverBudget: totalBudget > 0 ? totalSpent > totalBudget : false,
+    isNearLimit: totalBudget > 0 ? totalSpent >= totalBudget * 0.85 && totalSpent <= totalBudget : false,
+  };
+}
+
+export function formatCurrency(amount: number): string {
+  const absFormatted = Math.abs(amount).toLocaleString('en-US', {
+    maximumFractionDigits: amount % 1 === 0 ? 0 : 2,
+  });
+  return amount < 0 ? `-$${absFormatted}` : `$${absFormatted}`;
+}
+
+function extractSummaryAndDate(project: Project): { summary: string; dateIso: string } {
+  const d = project.presetDetails;
+  switch (project.category) {
+    case 'Event': {
+      const ev = d as EventPresetDetails;
+      const parts = [
+        ev.venueLocation ? `Venue: ${ev.venueLocation}` : '',
+        ev.estimatedGuestCount ? `Guests: ${ev.estimatedGuestCount}` : '',
+        ev.themeDressCode ? `Theme: ${ev.themeDressCode}` : '',
+        ev.keyVendorsContacts ? `Vendors: ${ev.keyVendorsContacts}` : '',
+      ].filter(Boolean);
+      return {
+        summary: parts.join(' · '),
+        dateIso: ev.eventDateTime?.slice(0, 10) || '',
+      };
+    }
+    case 'Creative': {
+      const cr = d as CreativePresetDetails;
+      const parts = [
+        cr.mediumFormat ? `Format: ${cr.mediumFormat}` : '',
+        cr.targetAudiencePlatform ? `Audience: ${cr.targetAudiencePlatform}` : '',
+        cr.moodAestheticKeywords ? `Mood: ${cr.moodAestheticKeywords}` : '',
+        cr.deliverableSpecsDimensions ? `Specs: ${cr.deliverableSpecsDimensions}` : '',
+      ].filter(Boolean);
+      return {
+        summary: parts.join(' · '),
+        dateIso: cr.hardPublishingDeadline?.slice(0, 10) || '',
+      };
+    }
+    case 'Project': {
+      const pr = d as ProjectPresetDetails;
+      const parts = [
+        pr.objectiveScopeSummary,
+        pr.leadOwnerStakeholders ? `Owners: ${pr.leadOwnerStakeholders}` : '',
+        pr.primarySuccessMetric ? `KPI: ${pr.primarySuccessMetric}` : '',
+      ].filter(Boolean);
+      return {
+        summary: parts.join(' · '),
+        dateIso: pr.targetLaunchDate?.slice(0, 10) || '',
+      };
+    }
+    case 'Task': {
+      const ts = d as TaskPresetDetails;
+      const parts = [
+        ts.blockingPrerequisiteNotes,
+        ts.contextLocation ? `Context: ${ts.contextLocation}` : '',
+        ts.estimatedTimeHours ? `Est: ${ts.estimatedTimeHours}h` : '',
+      ].filter(Boolean);
+      return {
+        summary: parts.join(' · '),
+        dateIso: ts.dueDateTime?.slice(0, 10) || '',
+      };
+    }
+    case 'Other': {
+      const ot = d as OtherPresetDetails;
+      const parts = [
+        ot.generalGoalPurpose,
+        ot.customField1Value ? `${ot.customField1Label}: ${ot.customField1Value}` : '',
+        ot.customField2Value ? `${ot.customField2Label}: ${ot.customField2Value}` : '',
+        ot.freeformNotes,
+      ].filter(Boolean);
+      return {
+        summary: parts.join(' · '),
+        dateIso: ot.targetCompletionDate?.slice(0, 10) || '',
+      };
+    }
+  }
+}
+
+export function convertProjectCategory(
+  project: Project,
+  targetCategory: ProjectCategory,
+): Project {
+  if (project.category === targetCategory) {
+    return project;
+  }
+
+  const { summary, dateIso } = extractSummaryAndDate(project);
+  const nextDetails = createDefaultPresetDetails(targetCategory);
+
+  switch (targetCategory) {
+    case 'Event': {
+      const ev = nextDetails as EventPresetDetails;
+      ev.eventDateTime = dateIso;
+      ev.keyVendorsContacts = summary;
+      break;
+    }
+    case 'Creative': {
+      const cr = nextDetails as CreativePresetDetails;
+      cr.hardPublishingDeadline = dateIso;
+      cr.moodAestheticKeywords = summary;
+      break;
+    }
+    case 'Project': {
+      const pr = nextDetails as ProjectPresetDetails;
+      pr.targetLaunchDate = dateIso;
+      pr.objectiveScopeSummary = summary;
+      break;
+    }
+    case 'Task': {
+      const ts = nextDetails as TaskPresetDetails;
+      ts.dueDateTime = dateIso;
+      ts.blockingPrerequisiteNotes = summary;
+      break;
+    }
+    case 'Other': {
+      const ot = nextDetails as OtherPresetDetails;
+      ot.targetCompletionDate = dateIso;
+      ot.generalGoalPurpose = project.title;
+      ot.freeformNotes = summary;
+      break;
+    }
+  }
+
+  return {
+    ...project,
+    category: targetCategory,
+    presetDetails: nextDetails,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function duplicateProject(project: Project): Project {
+  const now = new Date().toISOString();
+  const suffix = Math.random().toString(36).slice(2, 6);
+  return {
+    ...project,
+    id: `proj-${Date.now()}-${suffix}`,
+    title: `${project.title} (Copy)`,
+    presetDetails: JSON.parse(JSON.stringify(project.presetDetails)) as PresetDetailsByCategory,
+    budget: {
+      enabled: project.budget.enabled,
+      totalBudget: project.budget.totalBudget,
+      items: project.budget.items.map((item, idx) => ({
+        ...item,
+        id: `b-copy-${Date.now()}-${idx}-${suffix}`,
+      })),
+    },
+    tasks: project.tasks.map((t, idx) => ({
+      ...t,
+      id: `task-copy-${Date.now()}-${idx}-${suffix}`,
+    })),
+    createdAt: now,
+    updatedAt: now,
+    lastRisks: undefined,
+  };
+}

@@ -1,0 +1,963 @@
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  Compass,
+  Copy,
+  Download,
+  FolderPlus,
+  Loader2,
+  Moon,
+  MoreHorizontal,
+  Plus,
+  RefreshCw,
+  Repeat,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Sun,
+  Trash2,
+  Upload,
+  Wallet,
+  X,
+} from 'lucide-react';
+import {
+  CATEGORIES,
+  CATEGORY_META,
+  createDefaultBudget,
+  formatCurrency,
+  getBudgetSummary,
+  getProjectProgress,
+  getProjectTargetDate,
+} from '../constants/categories';
+import type {
+  CrossProjectConflict,
+  Project,
+  ProjectCategory,
+  TaskRecommendation,
+} from '../types/project';
+import { CategoryIcon } from './CategoryIcon';
+
+interface HomeDashboardProps {
+  projects: Project[];
+  theme: 'light' | 'dark';
+  onToggleTheme: () => void;
+  onOpenProject: (projectId: string) => void;
+  onOpenCreateModal: () => void;
+  onDeleteProject: (projectId: string) => void;
+  onDuplicateProject: (projectId: string) => void;
+  onConvertCategory: (projectId: string, targetCategory: ProjectCategory) => void;
+  onImportProjects: (imported: Project[]) => void;
+  onRestoreSamples: () => void;
+}
+
+type FilterTab = 'All' | ProjectCategory;
+
+const FILTER_TABS: FilterTab[] = ['All', ...CATEGORIES];
+
+const QUICK_CONTEXT_PRESETS = [
+  '30 mins, low energy, on my phone',
+  '45 mins, steady focus, at laptop',
+  '2 hours, high energy, deep work',
+];
+
+const CONFLICT_CACHE_KEY = 'nexusplan_conflict_cache_v1';
+
+export function HomeDashboard({
+  projects,
+  theme,
+  onToggleTheme,
+  onOpenProject,
+  onOpenCreateModal,
+  onDeleteProject,
+  onDuplicateProject,
+  onConvertCategory,
+  onImportProjects,
+  onRestoreSamples,
+}: HomeDashboardProps) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeTab, setActiveTab] = useState<FilterTab>('All');
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // Backup Export / Import state
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [backupNotice, setBackupNotice] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  // "What Should I Do Right Now?" AI Assistant state
+  const [contextInput, setContextInput] = useState('');
+  const [isRecommending, setIsRecommending] = useState(false);
+  const [recommendation, setRecommendation] = useState<TaskRecommendation | null>(null);
+  const [recommendError, setRecommendError] = useState<string | null>(null);
+
+  // Cross-Project Conflict Detector state
+  const [conflicts, setConflicts] = useState<CrossProjectConflict[]>([]);
+  const [isScanningConflicts, setIsScanningConflicts] = useState(false);
+  const [conflictError, setConflictError] = useState<string | null>(null);
+  const [conflictsDismissed, setConflictsDismissed] = useState(false);
+
+  const projectSignature = useMemo(() => {
+    return projects
+      .filter((p) => p.status !== 'Completed')
+      .map((p) => ({
+        id: p.id,
+        title: p.title,
+        category: p.category,
+        target: getProjectTargetDate(p),
+        tasks: p.tasks
+          .filter((t) => t.status !== 'done')
+          .map((t) => `${t.id}:${t.dueDate}:${t.priority}`)
+          .join(','),
+      }))
+      .map((x) => `${x.id}|${x.category}|${x.target}|${x.tasks}`)
+      .join('||');
+  }, [projects]);
+
+  const runConflictScan = async (forceRefresh = false) => {
+    const activeProjects = projects.filter((p) => p.status !== 'Completed');
+    if (activeProjects.length < 2) {
+      setConflicts([]);
+      setConflictError(null);
+      return;
+    }
+
+    if (!forceRefresh) {
+      try {
+        const cachedRaw = window.sessionStorage.getItem(CONFLICT_CACHE_KEY);
+        if (cachedRaw) {
+          const cached = JSON.parse(cachedRaw) as {
+            signature?: string;
+            conflicts?: CrossProjectConflict[];
+          };
+          if (cached.signature === projectSignature && Array.isArray(cached.conflicts)) {
+            setConflicts(cached.conflicts);
+            return;
+          }
+        }
+      } catch {
+        // Ignore session storage errors
+      }
+    }
+
+    setIsScanningConflicts(true);
+    setConflictError(null);
+    setConflictsDismissed(false);
+
+    try {
+      const response = await fetch('/api/ai/detect-conflicts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projects: activeProjects }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error || 'Could not scan cross-project conflicts.');
+      }
+      const detected: CrossProjectConflict[] =
+        data?.hasConflicts && Array.isArray(data?.conflicts) ? data.conflicts : [];
+      setConflicts(detected);
+
+      try {
+        window.sessionStorage.setItem(
+          CONFLICT_CACHE_KEY,
+          JSON.stringify({ signature: projectSignature, conflicts: detected }),
+        );
+      } catch {
+        // Ignore storage errors
+      }
+    } catch (err: unknown) {
+      setConflictError(
+        err instanceof Error ? err.message : 'Unable to run conflict check.',
+      );
+    } finally {
+      setIsScanningConflicts(false);
+    }
+  };
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void runConflictScan(false);
+    }, 350);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectSignature]);
+
+  useEffect(() => {
+    const handleOutsideClick = () => {
+      setOpenMenuId(null);
+      setConfirmDeleteId(null);
+    };
+    window.addEventListener('click', handleOutsideClick);
+    return () => window.removeEventListener('click', handleOutsideClick);
+  }, []);
+
+  const countsByTab = useMemo(() => {
+    const counts: Record<FilterTab, number> = {
+      All: projects.length,
+      Event: 0,
+      Creative: 0,
+      Project: 0,
+      Task: 0,
+      Other: 0,
+    };
+    for (const p of projects) {
+      counts[p.category] += 1;
+    }
+    return counts;
+  }, [projects]);
+
+  const filteredProjects = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return projects.filter((project) => {
+      if (activeTab !== 'All' && project.category !== activeTab) {
+        return false;
+      }
+      if (!q) return true;
+      const detailsStr = JSON.stringify(project.presetDetails).toLowerCase();
+      return (
+        project.title.toLowerCase().includes(q) ||
+        project.category.toLowerCase().includes(q) ||
+        project.status.toLowerCase().includes(q) ||
+        detailsStr.includes(q)
+      );
+    });
+  }, [projects, activeTab, searchQuery]);
+
+  const totalStats = useMemo(() => {
+    const totalTasks = projects.reduce((sum, p) => sum + p.tasks.length, 0);
+    const doneTasks = projects.reduce(
+      (sum, p) => sum + p.tasks.filter((t) => t.status === 'done').length,
+      0,
+    );
+    return { totalTasks, doneTasks };
+  }, [projects]);
+
+  const handleExportJson = () => {
+    try {
+      const payload = {
+        app: 'NexusPlan AI',
+        exportedAt: new Date().toISOString(),
+        projects,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `nexusplan-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(url);
+      setBackupNotice({
+        type: 'success',
+        message: `Exported ${projects.length} ${projects.length === 1 ? 'project' : 'projects'} to JSON backup.`,
+      });
+    } catch {
+      setBackupNotice({
+        type: 'error',
+        message: 'Failed to export JSON backup.',
+      });
+    }
+  };
+
+  const handleImportFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      const candidateList = Array.isArray(parsed)
+        ? parsed
+        : parsed &&
+            typeof parsed === 'object' &&
+            'projects' in parsed &&
+            Array.isArray((parsed as { projects: unknown }).projects)
+          ? (parsed as { projects: unknown[] }).projects
+          : null;
+
+      if (!candidateList) {
+        throw new Error('Invalid backup format. Expected a NexusPlan JSON file.');
+      }
+
+      const validCategories = new Set<ProjectCategory>(CATEGORIES);
+      const sanitized: Project[] = candidateList
+        .filter((item): item is Project => {
+          if (!item || typeof item !== 'object') return false;
+          const obj = item as Partial<Project>;
+          return (
+            typeof obj.id === 'string' &&
+            typeof obj.title === 'string' &&
+            typeof obj.category === 'string' &&
+            validCategories.has(obj.category as ProjectCategory) &&
+            Array.isArray(obj.tasks)
+          );
+        })
+        .map((p) => ({
+          ...p,
+          budget: p.budget
+            ? {
+                enabled: Boolean(p.budget.enabled),
+                totalBudget: Number(p.budget.totalBudget) || 0,
+                items: Array.isArray(p.budget.items) ? p.budget.items : [],
+              }
+            : createDefaultBudget(false, 0),
+          tasks: p.tasks.map((t) => ({
+            ...t,
+            estimatedTime: t.estimatedTime ?? '',
+          })),
+        }));
+
+      if (sanitized.length === 0) {
+        throw new Error('No valid projects found in the selected JSON file.');
+      }
+
+      onImportProjects(sanitized);
+      setBackupNotice({
+        type: 'success',
+        message: `Imported ${sanitized.length} ${sanitized.length === 1 ? 'project' : 'projects'} from backup.`,
+      });
+    } catch (err: unknown) {
+      setBackupNotice({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to parse JSON backup file.',
+      });
+    }
+  };
+
+  const handleRecommendSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const query = contextInput.trim();
+    if (!query) {
+      setRecommendError('Enter your time available, energy level, or context first.');
+      return;
+    }
+
+    setIsRecommending(true);
+    setRecommendError(null);
+
+    try {
+      const response = await fetch('/api/ai/recommend-task', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contextInput: query,
+          projects,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error || 'Could not generate recommendation.');
+      }
+      setRecommendation(data as TaskRecommendation);
+    } catch (err: unknown) {
+      setRecommendError(
+        err instanceof Error ? err.message : 'Failed to recommend a task.',
+      );
+    } finally {
+      setIsRecommending(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      {/* Header */}
+      <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 sm:gap-6">
+          <div className="flex items-center shrink-0">
+            <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
+              NexusPlan AI
+            </span>
+          </div>
+
+          <div className="flex-1 max-w-md">
+            <div className="relative">
+              <Search
+                className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search projects, dates, or details..."
+                aria-label="Search projects"
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 pl-9 pr-3 py-1.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-900/10 dark:focus:ring-slate-100/15 focus:bg-white dark:focus:bg-slate-900 transition-colors"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleImportFile}
+              className="hidden"
+              aria-hidden="true"
+            />
+            <button
+              type="button"
+              onClick={handleExportJson}
+              title="Export JSON Backup"
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              title="Import JSON Backup"
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Import</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenCreateModal}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              <span>New Project</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-7 space-y-6">
+        {/* Mobile Export/Import Row */}
+        <div className="flex sm:hidden items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={handleExportJson}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export JSON</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>Import JSON</span>
+          </button>
+        </div>
+
+        {/* Backup Notice */}
+        {backupNotice && (
+          <div
+            role="status"
+            className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-xs ${
+              backupNotice.type === 'error'
+                ? 'border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                : 'border-emerald-200 dark:border-emerald-900/70 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {backupNotice.type === 'success' && <CheckCircle2 className="w-4 h-4 shrink-0" />}
+              <span>{backupNotice.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBackupNotice(null)}
+              aria-label="Dismiss backup notice"
+              className="p-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Cross-Project Conflict Detector Banner */}
+        {!conflictsDismissed && (conflicts.length > 0 || isScanningConflicts || conflictError) && (
+          <section
+            aria-label="Cross-Project Schedule Conflict Detector"
+            className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20 px-4 py-3.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                {isScanningConflicts ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-amber-600 dark:text-amber-400 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                )}
+                <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  {isScanningConflicts
+                    ? 'Scanning cross-project schedules for collisions...'
+                    : conflictError
+                      ? 'Schedule Conflict Check'
+                      : `${conflicts.length} Cross-Project Schedule ${conflicts.length === 1 ? 'Alert' : 'Alerts'}`}
+                </h2>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isScanningConflicts}
+                  onClick={() => void runConflictScan(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-amber-800 dark:text-amber-300 hover:bg-amber-100/70 dark:hover:bg-amber-950/60 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Re-scan</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConflictsDismissed(true)}
+                  aria-label="Dismiss conflict banner"
+                  className="p-1 rounded text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {conflictError && (
+              <p className="mt-2 text-xs text-rose-700 dark:text-rose-300">{conflictError}</p>
+            )}
+
+            {!isScanningConflicts && conflicts.length > 0 && (
+              <div className="mt-3 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {conflicts.map((conflict, idx) => (
+                  <div
+                    key={`${conflict.title}-${idx}`}
+                    className="rounded-lg border border-amber-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        {conflict.title}
+                      </p>
+                      <span className="text-[11px] font-mono tabular-nums text-amber-700 dark:text-amber-400 shrink-0">
+                        {conflict.timeframe}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                      {conflict.involvedProjects.join(' · ')}
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 mt-1.5 leading-relaxed">
+                      {conflict.description}
+                    </p>
+                    <p className="text-xs text-slate-800 dark:text-slate-200 mt-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800">
+                      <span className="font-medium">Tip: </span>
+                      {conflict.suggestion}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* "What Should I Do Right Now?" AI Assistant */}
+        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
+          <form onSubmit={handleRecommendSubmit} className="space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Compass className="w-4 h-4 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  What Should I Do Right Now?
+                </h2>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {QUICK_CONTEXT_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setContextInput(preset)}
+                    className="px-2 py-1 rounded-md text-[11px] font-medium border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <input
+                type="text"
+                value={contextInput}
+                onChange={(e) => setContextInput(e.target.value)}
+                placeholder="Enter available time, energy level, or context (e.g. 30 mins, low energy, on my phone)..."
+                aria-label="Current time, energy, and context"
+                className="flex-1 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-950 px-3.5 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-900/10 dark:focus:ring-slate-100/15 focus:bg-white dark:focus:bg-slate-900 transition-colors"
+              />
+              <button
+                type="submit"
+                disabled={isRecommending}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+              >
+                {isRecommending ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Sparkles className="w-4 h-4" />
+                )}
+                <span>{isRecommending ? 'Scanning Tasks...' : 'Recommend Task'}</span>
+              </button>
+            </div>
+          </form>
+
+          {recommendError && (
+            <p className="mt-3 text-xs text-rose-600 dark:text-rose-400">{recommendError}</p>
+          )}
+
+          {recommendation && (
+            <div className="mt-4 rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/40 dark:bg-blue-950/20 p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="space-y-1.5 min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                  <span className="font-medium text-blue-700 dark:text-blue-400">
+                    Recommended Next Task
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>{recommendation.projectTitle}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums">{recommendation.estimatedTime}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{recommendation.priority} priority</span>
+                </div>
+                <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {recommendation.taskTitle}
+                </p>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {recommendation.reason}
+                </p>
+                <p className="text-xs text-slate-700 dark:text-slate-200">
+                  <span className="font-medium">First 60s move: </span>
+                  {recommendation.quickStartTip}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onOpenProject(recommendation.projectId)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-700 text-white transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <span>Open in Project</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRecommendation(null)}
+                  aria-label="Dismiss recommendation"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Workspace Overview & Category Filter Tabs */}
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
+          <div>
+            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-slate-100 text-balance">
+              Project Workspace
+            </h1>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+              {projects.length} {projects.length === 1 ? 'project' : 'projects'} ·{' '}
+              {totalStats.doneTasks} of {totalStats.totalTasks} tasks completed
+            </p>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Filter projects by category"
+            className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto"
+          >
+            {FILTER_TABS.map((tab) => {
+              const isActive = activeTab === tab;
+              const activeClass =
+                tab === 'All'
+                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : `${CATEGORY_META[tab].activeTabClass} shadow-xs`;
+              return (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setActiveTab(tab)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    isActive
+                      ? activeClass
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  <span>{tab}</span>
+                  <span
+                    className={`tabular-nums text-[11px] ${
+                      isActive ? 'opacity-90' : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  >
+                    {countsByTab[tab]}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Project Grid or Empty State */}
+        {filteredProjects.length === 0 ? (
+          <div className="mt-8 rounded-xl border border-dashed border-slate-300 dark:border-slate-800 bg-white dark:bg-slate-900/50 p-12 text-center max-w-lg mx-auto">
+            <FolderPlus className="w-8 h-8 text-slate-400 dark:text-slate-500 mx-auto mb-3" />
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              {projects.length === 0
+                ? 'No projects in your workspace'
+                : 'No matching projects found'}
+            </h2>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1.5">
+              {projects.length === 0
+                ? 'Create a new project from scratch or restore the 3 sample workflows to explore.'
+                : 'Try adjusting your search query or switching category tabs.'}
+            </p>
+            <div className="mt-6 flex items-center justify-center gap-3">
+              {projects.length === 0 ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={onOpenCreateModal}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>New Project</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onRestoreSamples}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    <span>Load Sample Projects</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setActiveTab('All');
+                  }}
+                  className="px-4 py-2 rounded-lg text-sm font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Clear Filters
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+            {filteredProjects.map((project) => {
+              const meta = CATEGORY_META[project.category];
+              const progress = getProjectProgress(project);
+              const targetDate = getProjectTargetDate(project);
+              const isMenuOpen = openMenuId === project.id;
+              const isConfirmingDelete = confirmDeleteId === project.id;
+
+              return (
+                <article
+                  key={project.id}
+                  onClick={() => {
+                    if (!isMenuOpen && !isConfirmingDelete) {
+                      onOpenProject(project.id);
+                    }
+                  }}
+                  className="group relative flex flex-col justify-between rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 hover:border-slate-300 dark:hover:border-slate-700 transition-colors cursor-pointer"
+                >
+                  <div>
+                    {/* Top row: Category Badge + Quick Action Menu */}
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-medium border ${meta.bgTint} ${meta.textAccent} ${meta.borderAccent} whitespace-nowrap`}
+                      >
+                        <CategoryIcon category={project.category} className="w-3.5 h-3.5" />
+                        <span>{meta.label}</span>
+                      </span>
+
+                      <div className="relative" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          aria-label={`Project actions for ${project.title}`}
+                          aria-expanded={isMenuOpen}
+                          onClick={() => {
+                            setConfirmDeleteId(null);
+                            setOpenMenuId(isMenuOpen ? null : project.id);
+                          }}
+                          className="p-1.5 rounded-md text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                        >
+                          <MoreHorizontal className="w-4 h-4" />
+                        </button>
+
+                        {isMenuOpen && (
+                          <div className="absolute right-0 mt-1.5 w-56 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl z-20 py-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDuplicateProject(project.id);
+                                setOpenMenuId(null);
+                              }}
+                              className="w-full flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer text-left"
+                            >
+                              <Copy className="w-3.5 h-3.5 text-slate-400" />
+                              <span>Duplicate Project</span>
+                            </button>
+
+                            <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+
+                            <div className="px-3.5 py-1.5">
+                              <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500 mb-1.5">
+                                <Repeat className="w-3 h-3" />
+                                <span>Convert Category</span>
+                              </div>
+                              <div className="grid grid-cols-2 gap-1">
+                                {CATEGORIES.filter((c) => c !== project.category).map((targetCat) => {
+                                  const targetMeta = CATEGORY_META[targetCat];
+                                  return (
+                                    <button
+                                      key={targetCat}
+                                      type="button"
+                                      onClick={() => {
+                                        onConvertCategory(project.id, targetCat);
+                                        setOpenMenuId(null);
+                                      }}
+                                      className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium border ${targetMeta.borderAccent} ${targetMeta.bgTint} ${targetMeta.textAccent} hover:opacity-85 transition-opacity cursor-pointer`}
+                                    >
+                                      <CategoryIcon category={targetCat} className="w-3 h-3 shrink-0" />
+                                      <span className="truncate">{targetCat}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+
+                            {isConfirmingDelete ? (
+                              <div className="px-3.5 py-2 flex items-center justify-between gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onDeleteProject(project.id);
+                                    setOpenMenuId(null);
+                                    setConfirmDeleteId(null);
+                                  }}
+                                  className="flex-1 px-2.5 py-1.5 rounded text-xs font-medium bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
+                                >
+                                  Confirm Delete
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="px-2 py-1.5 rounded text-xs text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(project.id)}
+                                className="w-full flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer text-left"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Delete Project</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Title */}
+                    <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 leading-snug group-hover:text-slate-700 dark:group-hover:text-white transition-colors">
+                      {project.title}
+                    </h2>
+
+                    {/* Clean Unboxed Metadata */}
+                    <div className="mt-2 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                      <span>{project.status}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums truncate">{targetDate}</span>
+                    </div>
+
+                    {project.budget?.enabled && (() => {
+                      const bSummary = getBudgetSummary(project.budget);
+                      const pillColor = bSummary.isOverBudget
+                        ? 'text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800/70'
+                        : bSummary.isNearLimit
+                          ? 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800/70'
+                          : 'text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700/80';
+                      return (
+                        <div className="mt-3">
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-mono tabular-nums border ${pillColor}`}
+                          >
+                            <Wallet className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            <span>
+                              {bSummary.totalBudget > 0
+                                ? `${formatCurrency(bSummary.totalSpent)} / ${formatCurrency(bSummary.totalBudget)} spent`
+                                : `${formatCurrency(bSummary.totalSpent)} spent`}
+                            </span>
+                          </span>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Progress Footer */}
+                  <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800/80">
+                    <div className="flex items-center justify-between text-xs mb-2">
+                      <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                        {progress.total === 0
+                          ? 'No tasks yet'
+                          : `${progress.completed} / ${progress.total} tasks`}
+                      </span>
+                      <span className="font-mono font-medium text-slate-700 dark:text-slate-300 tabular-nums">
+                        {progress.percent}%
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${meta.progressFill}`}
+                        style={{ width: `${progress.percent}%` }}
+                      />
+                    </div>
+                    <div className="mt-3 flex items-center justify-end text-xs font-medium text-slate-500 dark:text-slate-400 group-hover:text-slate-900 dark:group-hover:text-slate-100 transition-colors">
+                      <span className="inline-flex items-center gap-1">
+                        Open workspace
+                        <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+                      </span>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
