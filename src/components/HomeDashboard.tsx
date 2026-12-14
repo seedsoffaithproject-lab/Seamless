@@ -38,6 +38,7 @@ import type {
   TaskRecommendation,
 } from '../types/project';
 import { CategoryIcon } from './CategoryIcon';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface HomeDashboardProps {
   projects: Project[];
@@ -239,7 +240,7 @@ export function HomeDashboard({
   const handleExportJson = () => {
     try {
       const payload = {
-        app: 'NexusPlan AI',
+        app: 'seamless',
         exportedAt: new Date().toISOString(),
         projects,
       };
@@ -249,7 +250,7 @@ export function HomeDashboard({
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = `nexusplan-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      anchor.download = `seamless-backup-${new Date().toISOString().slice(0, 10)}.json`;
       document.body.appendChild(anchor);
       anchor.click();
       document.body.removeChild(anchor);
@@ -284,7 +285,7 @@ export function HomeDashboard({
           : null;
 
       if (!candidateList) {
-        throw new Error('Invalid backup format. Expected a NexusPlan JSON file.');
+        throw new Error('Invalid backup format. Expected a seamless JSON file.');
       }
 
       const validCategories = new Set<ProjectCategory>(CATEGORIES);
@@ -373,7 +374,7 @@ export function HomeDashboard({
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 sm:gap-6">
           <div className="flex items-center shrink-0">
             <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
-              NexusPlan AI
+              seamless
             </span>
           </div>
 
@@ -431,6 +432,8 @@ export function HomeDashboard({
             >
               {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
+
+            <PWAInstallButton />
 
             <button
               type="button"

@@ -293,7 +293,7 @@ async function startServer() {
       const todayIso = new Date().toISOString().slice(0, 10);
       const budgetEnabled = Boolean(budget?.enabled);
 
-      const prompt = `You are an expert operations and project planner for NexusPlan AI.
+      const prompt = `You are an expert operations and project planner for seamless.
 Today's date is ${todayIso}.
 
 Project Title: ${String(title || 'Untitled Project')}
@@ -390,7 +390,7 @@ ${
       }
 
       const ai = getGeminiClient();
-      const prompt = `You are an expert financial and production estimator for NexusPlan AI.
+      const prompt = `You are an expert financial and production estimator for seamless.
 
 Project Title: ${String(title)}
 Category: ${String(category)}
@@ -469,7 +469,7 @@ Also provide suggestedTotalBudget (number) if the user hasn't set a budget cap y
         ? `Budget Tracking Enabled: Total Budget $${Number(budget.totalBudget || 0)}, Line Items: ${JSON.stringify(budget.items || [])}`
         : 'Budget Tracking: Not enabled';
 
-      const prompt = `You are conducting a sharp Pre-Mortem Risk Analysis for a "${String(category)}" plan in NexusPlan AI.
+      const prompt = `You are conducting a sharp Pre-Mortem Risk Analysis for a "${String(category)}" plan in seamless.
 Today's date is ${todayIso}.
 
 Project Title: ${String(title)}

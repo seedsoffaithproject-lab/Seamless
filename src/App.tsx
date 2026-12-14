@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CreateProjectModal } from './components/CreateProjectModal';
 import { HomeDashboard } from './components/HomeDashboard';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { ProjectWorkspace } from './components/ProjectWorkspace';
 import {
   convertProjectCategory,
@@ -196,6 +197,8 @@ export default function App() {
           onCreate={handleCreateProject}
         />
       )}
+
+      <OfflineIndicator />
     </div>
   );
 }
