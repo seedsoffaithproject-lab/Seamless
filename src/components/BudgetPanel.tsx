@@ -16,6 +16,7 @@ import {
   formatCurrency,
   getBudgetSummary,
 } from '../constants/categories';
+import { estimateProjectBudget } from '../services/geminiClient';
 import type { BudgetItem, Project, ProjectBudget } from '../types/project';
 
 interface BudgetPanelProps {
@@ -150,22 +151,7 @@ export function BudgetPanel({ project, onChangeBudget }: BudgetPanelProps) {
     setBudgetBanner(null);
 
     try {
-      const response = await fetch('/api/ai/estimate-budget', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: project.title,
-          category: project.category,
-          presetDetails: project.presetDetails,
-          tasks: project.tasks,
-          currentBudget: budget,
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error || 'Failed to estimate budget line items.');
-      }
-
+      const data = await estimateProjectBudget(project);
       const rawItems = Array.isArray(data?.items) ? data.items : [];
       const suggestedItems: BudgetItem[] = rawItems.map(
         (

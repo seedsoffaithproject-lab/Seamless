@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ChevronDown,
   ChevronUp,
+  Folder,
   Loader2,
   Moon,
   Plus,
@@ -21,6 +22,11 @@ import {
   formatCurrency,
   getProjectTargetDate,
 } from '../constants/categories';
+import {
+  autoPopulateProjectPlan,
+  runCategorySidekick,
+  runPreMortemCheck,
+} from '../services/geminiClient';
 import type {
   BudgetItem,
   OtherPresetDetails,
@@ -29,6 +35,7 @@ import type {
   Project,
   ProjectBudget,
   ProjectCategory,
+  ProjectFolder,
   ProjectStatus,
   ProjectTask,
   SidekickPayload,
@@ -42,6 +49,7 @@ import { TaskBoard } from './TaskBoard';
 
 interface ProjectWorkspaceProps {
   project: Project;
+  folders: ProjectFolder[];
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   onBackHome: () => void;
@@ -60,6 +68,7 @@ function normalizePriority(val: unknown): TaskPriority {
 
 export function ProjectWorkspace({
   project,
+  folders,
   theme,
   onToggleTheme,
   onBackHome,
@@ -140,23 +149,7 @@ export function ProjectWorkspace({
     setAiBanner(null);
 
     try {
-      const response = await fetch('/api/ai/auto-populate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: project.title,
-          category: project.category,
-          currentDetails: project.presetDetails,
-          currentTasks: project.tasks,
-          budget: project.budget,
-          notesInput: trimmed,
-        }),
-      });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error || 'Failed to generate project plan.');
-      }
+      const data = await autoPopulateProjectPlan(project, trimmed);
 
       const incomingDetails = (data?.presetDetails ?? {}) as Record<string, unknown>;
       const mergedDetails: Record<string, unknown> = {
@@ -180,6 +173,7 @@ export function ProjectWorkspace({
         }
       }
 
+      const nowIso = new Date().toISOString();
       const rawTasks = Array.isArray(data?.tasks) ? data.tasks : [];
       const generatedTasks: ProjectTask[] = rawTasks.map(
         (
@@ -199,6 +193,7 @@ export function ProjectWorkspace({
           estimatedTime: String(t.estimatedTime || '').trim(),
           notes: String(t.notes || '').trim(),
           status: 'todo',
+          createdAt: nowIso,
         }),
       );
 
@@ -232,7 +227,7 @@ export function ProjectWorkspace({
       patchProject({
         presetDetails: mergedDetails as unknown as PresetDetailsByCategory,
         budget: nextBudget,
-        tasks: [...project.tasks, ...generatedTasks],
+        tasks: [...generatedTasks, ...project.tasks],
       });
 
       setIsPresetExpanded(true);
@@ -265,23 +260,7 @@ export function ProjectWorkspace({
     setAddedMitigations({});
 
     try {
-      const response = await fetch('/api/ai/pre-mortem', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: project.title,
-          category: project.category,
-          presetDetails: project.presetDetails,
-          tasks: project.tasks,
-          budget: project.budget,
-        }),
-      });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error || 'Failed to run pre-mortem risk analysis.');
-      }
-
+      const data = await runPreMortemCheck(project);
       const risks: PreMortemRisk[] = Array.isArray(data?.risks) ? data.risks.slice(0, 3) : [];
       patchProject({ lastRisks: risks });
     } catch (err: unknown) {
@@ -300,25 +279,8 @@ export function ProjectWorkspace({
     setSidekickError(null);
 
     try {
-      const response = await fetch('/api/ai/category-sidekick', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: project.title,
-          category: project.category,
-          status: project.status,
-          presetDetails: project.presetDetails,
-          tasks: project.tasks,
-          budget: project.budget,
-        }),
-      });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error || 'Failed to generate AI Sidekick output.');
-      }
-
-      setSidekickPayload(data as SidekickPayload);
+      const payload = await runCategorySidekick(project);
+      setSidekickPayload(payload);
     } catch (err: unknown) {
       setSidekickError(
         err instanceof Error ? err.message : 'Unable to run category AI sidekick.',
@@ -337,13 +299,19 @@ export function ProjectWorkspace({
       estimatedTime: '30m',
       notes: `Pre-mortem mitigation for: ${risk.title}`,
       status: 'todo',
+      createdAt: new Date().toISOString(),
     };
     patchProject({ tasks: [newTask, ...project.tasks] });
     setAddedMitigations((prev) => ({ ...prev, [index]: true }));
   };
 
   const handleAddTasksFromSidekick = (tasksToAdd: ProjectTask[]) => {
-    patchProject({ tasks: [...project.tasks, ...tasksToAdd] });
+    const nowIso = new Date().toISOString();
+    const stamped = tasksToAdd.map((t) => ({
+      ...t,
+      createdAt: t.createdAt ?? nowIso,
+    }));
+    patchProject({ tasks: [...stamped, ...project.tasks] });
   };
 
   const handleApplyOtherFields = (patch: Partial<OtherPresetDetails>) => {
@@ -392,6 +360,26 @@ export function ProjectWorkspace({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {folders.length > 0 && (
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200">
+                <Folder className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+                <select
+                  aria-label="Project Folder"
+                  title="Assign Folder"
+                  value={project.folderId || ''}
+                  onChange={(e) => patchProject({ folderId: e.target.value || null })}
+                  className="bg-transparent focus:outline-none cursor-pointer"
+                >
+                  <option value="">Unfiled</option>
+                  {folders.map((folder) => (
+                    <option key={folder.id} value={folder.id}>
+                      {folder.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <select
               aria-label="Convert Category"
               title="Convert Category"

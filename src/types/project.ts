@@ -6,6 +6,15 @@ export type TaskStatus = 'todo' | 'in_progress' | 'done';
 
 export type TaskPriority = 'Low' | 'Medium' | 'High' | 'Urgent';
 
+export type FolderColor = 'slate' | 'blue' | 'purple' | 'rose' | 'emerald' | 'amber';
+
+export interface ProjectFolder {
+  id: string;
+  name: string;
+  color: FolderColor;
+  createdAt: string;
+}
+
 export interface EventPresetDetails {
   eventDateTime: string;
   venueLocation: string;
@@ -79,6 +88,7 @@ export interface ProjectTask {
   estimatedTime: string;
   notes: string;
   status: TaskStatus;
+  createdAt?: string;
 }
 
 export interface PreMortemRisk {
@@ -178,6 +188,7 @@ export interface Project {
   title: string;
   category: ProjectCategory;
   status: ProjectStatus;
+  folderId?: string | null;
   presetDetails: PresetDetailsByCategory;
   budget: ProjectBudget;
   tasks: ProjectTask[];

@@ -4,15 +4,25 @@ import { HomeDashboard } from './components/HomeDashboard';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ProjectWorkspace } from './components/ProjectWorkspace';
 import {
+  FOLDER_COLORS,
   convertProjectCategory,
   createDefaultBudget,
   duplicateProject,
 } from './constants/categories';
 import { SAMPLE_PROJECTS } from './data/sampleProjects';
-import type { EventPresetDetails, Project, ProjectCategory } from './types/project';
+import type {
+  EventPresetDetails,
+  FolderColor,
+  Project,
+  ProjectCategory,
+  ProjectFolder,
+} from './types/project';
 
 const PROJECTS_STORAGE_KEY = 'nexusplan_projects_v1';
+const FOLDERS_STORAGE_KEY = 'seamless_folders_v1';
 const THEME_STORAGE_KEY = 'nexusplan_theme_v1';
+
+const VALID_FOLDER_COLORS = new Set<FolderColor>(FOLDER_COLORS);
 
 function normalizeProjects(items: Project[]): Project[] {
   return items.map((p) => {
@@ -36,6 +46,7 @@ function normalizeProjects(items: Project[]): Project[] {
 
     return {
       ...p,
+      folderId: typeof p.folderId === 'string' ? p.folderId : null,
       presetDetails,
       budget: budget
         ? {
@@ -52,6 +63,17 @@ function normalizeProjects(items: Project[]): Project[] {
   });
 }
 
+function normalizeFolders(items: ProjectFolder[]): ProjectFolder[] {
+  return items
+    .filter((f) => f && typeof f.id === 'string' && typeof f.name === 'string')
+    .map((f) => ({
+      id: f.id,
+      name: f.name.trim() || 'Untitled Folder',
+      color: VALID_FOLDER_COLORS.has(f.color) ? f.color : 'blue',
+      createdAt: f.createdAt || new Date().toISOString(),
+    }));
+}
+
 function loadInitialProjects(): Project[] {
   try {
     const raw = window.localStorage.getItem(PROJECTS_STORAGE_KEY);
@@ -65,6 +87,21 @@ function loadInitialProjects(): Project[] {
     // Fall back to sample projects if storage is unreadable
   }
   return SAMPLE_PROJECTS;
+}
+
+function loadInitialFolders(): ProjectFolder[] {
+  try {
+    const raw = window.localStorage.getItem(FOLDERS_STORAGE_KEY);
+    if (raw !== null) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return normalizeFolders(parsed as ProjectFolder[]);
+      }
+    }
+  } catch {
+    // Fall back to empty list
+  }
+  return [];
 }
 
 function loadInitialTheme(): 'light' | 'dark' {
@@ -84,6 +121,8 @@ function loadInitialTheme(): 'light' | 'dark' {
 
 export default function App() {
   const [projects, setProjects] = useState<Project[]>(loadInitialProjects);
+  const [folders, setFolders] = useState<ProjectFolder[]>(loadInitialFolders);
+  const [selectedFolderId, setSelectedFolderId] = useState<string>('ALL');
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(loadInitialTheme);
@@ -96,6 +135,15 @@ export default function App() {
       // Ignore quota errors gracefully
     }
   }, [projects]);
+
+  // Sync folders to localStorage automatically
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(FOLDERS_STORAGE_KEY, JSON.stringify(folders));
+    } catch {
+      // Ignore quota errors gracefully
+    }
+  }, [folders]);
 
   // Sync theme class on <html> and localStorage
   useEffect(() => {
@@ -152,8 +200,53 @@ export default function App() {
     );
   };
 
-  const handleImportProjects = (imported: Project[]) => {
-    setProjects(normalizeProjects(imported));
+  const handleSaveFolder = (name: string, color: FolderColor, existingId?: string) => {
+    if (existingId) {
+      setFolders((prev) =>
+        prev.map((f) => (f.id === existingId ? { ...f, name, color } : f)),
+      );
+      return;
+    }
+
+    const created: ProjectFolder = {
+      id: `folder-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      color,
+      createdAt: new Date().toISOString(),
+    };
+    setFolders((prev) => [...prev, created]);
+  };
+
+  const handleDeleteFolder = (folderId: string) => {
+    setFolders((prev) => prev.filter((f) => f.id !== folderId));
+    // Move projects back to Unfiled / All Projects without deleting them
+    setProjects((prev) =>
+      prev.map((p) => (p.folderId === folderId ? { ...p, folderId: null } : p)),
+    );
+    if (selectedFolderId === folderId) {
+      setSelectedFolderId('ALL');
+    }
+  };
+
+  const handleMoveProjectToFolder = (projectId: string, folderId: string | null) => {
+    setProjects((prev) =>
+      prev.map((p) =>
+        p.id === projectId
+          ? { ...p, folderId, updatedAt: new Date().toISOString() }
+          : p,
+      ),
+    );
+  };
+
+  const handleImportBackup = (
+    importedProjects: Project[],
+    importedFolders?: ProjectFolder[],
+  ) => {
+    setProjects(normalizeProjects(importedProjects));
+    if (importedFolders) {
+      setFolders(normalizeFolders(importedFolders));
+    }
+    setSelectedFolderId('ALL');
     setActiveProjectId(null);
   };
 
@@ -170,6 +263,7 @@ export default function App() {
       {activeProject ? (
         <ProjectWorkspace
           project={activeProject}
+          folders={folders}
           theme={theme}
           onToggleTheme={toggleTheme}
           onBackHome={() => setActiveProjectId(null)}
@@ -179,20 +273,28 @@ export default function App() {
       ) : (
         <HomeDashboard
           projects={projects}
+          folders={folders}
+          selectedFolderId={selectedFolderId}
           theme={theme}
           onToggleTheme={toggleTheme}
+          onSelectFolder={setSelectedFolderId}
+          onSaveFolder={handleSaveFolder}
+          onDeleteFolder={handleDeleteFolder}
+          onMoveProjectToFolder={handleMoveProjectToFolder}
           onOpenProject={(id) => setActiveProjectId(id)}
           onOpenCreateModal={() => setIsCreateModalOpen(true)}
           onDeleteProject={handleDeleteProject}
           onDuplicateProject={handleDuplicateProject}
           onConvertCategory={handleConvertCategory}
-          onImportProjects={handleImportProjects}
+          onImportBackup={handleImportBackup}
           onRestoreSamples={handleRestoreSamples}
         />
       )}
 
       {isCreateModalOpen && (
         <CreateProjectModal
+          folders={folders}
+          defaultFolderId={selectedFolderId}
           onClose={() => setIsCreateModalOpen(false)}
           onCreate={handleCreateProject}
         />

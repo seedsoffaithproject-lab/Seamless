@@ -1,6 +1,7 @@
 import type {
   CreativePresetDetails,
   EventPresetDetails,
+  FolderColor,
   OtherPresetDetails,
   PresetDetailsByCategory,
   Project,
@@ -37,6 +38,81 @@ export const TASK_STATUS_COLUMNS: { id: TaskStatus; label: string }[] = [
   { id: 'in_progress', label: 'In Progress' },
   { id: 'done', label: 'Done' },
 ];
+
+export const FOLDER_COLORS: FolderColor[] = [
+  'slate',
+  'blue',
+  'purple',
+  'rose',
+  'emerald',
+  'amber',
+];
+
+export const FOLDER_COLOR_META: Record<
+  FolderColor,
+  {
+    label: string;
+    swatch: string;
+    iconText: string;
+    activeClass: string;
+    badgeClass: string;
+  }
+> = {
+  slate: {
+    label: 'Slate',
+    swatch: 'bg-slate-500',
+    iconText: 'text-slate-600 dark:text-slate-400',
+    activeClass:
+      'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100',
+    badgeClass:
+      'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+  },
+  blue: {
+    label: 'Blue',
+    swatch: 'bg-blue-500',
+    iconText: 'text-blue-600 dark:text-blue-400',
+    activeClass:
+      'bg-blue-600 text-white border-blue-600 dark:bg-blue-500 dark:border-blue-500',
+    badgeClass:
+      'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800/70',
+  },
+  purple: {
+    label: 'Purple',
+    swatch: 'bg-purple-500',
+    iconText: 'text-purple-600 dark:text-purple-400',
+    activeClass:
+      'bg-purple-600 text-white border-purple-600 dark:bg-purple-500 dark:border-purple-500',
+    badgeClass:
+      'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/60 dark:text-purple-300 dark:border-purple-800/70',
+  },
+  rose: {
+    label: 'Coral',
+    swatch: 'bg-rose-500',
+    iconText: 'text-rose-600 dark:text-rose-400',
+    activeClass:
+      'bg-rose-600 text-white border-rose-600 dark:bg-rose-500 dark:border-rose-500',
+    badgeClass:
+      'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/70',
+  },
+  emerald: {
+    label: 'Emerald',
+    swatch: 'bg-emerald-500',
+    iconText: 'text-emerald-600 dark:text-emerald-400',
+    activeClass:
+      'bg-emerald-600 text-white border-emerald-600 dark:bg-emerald-500 dark:border-emerald-500',
+    badgeClass:
+      'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800/70',
+  },
+  amber: {
+    label: 'Amber',
+    swatch: 'bg-amber-500',
+    iconText: 'text-amber-600 dark:text-amber-400',
+    activeClass:
+      'bg-amber-600 text-white border-amber-600 dark:bg-amber-500 dark:border-amber-500',
+    badgeClass:
+      'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/70',
+  },
+};
 
 export const CATEGORY_META: Record<ProjectCategory, CategoryMeta> = {
   Event: {
@@ -366,6 +442,7 @@ export function duplicateProject(project: Project): Project {
     ...project,
     id: `proj-${Date.now()}-${suffix}`,
     title: `${project.title} (Copy)`,
+    folderId: project.folderId ?? null,
     presetDetails: JSON.parse(JSON.stringify(project.presetDetails)) as PresetDetailsByCategory,
     budget: {
       enabled: project.budget.enabled,
