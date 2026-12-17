@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Analytics } from '@vercel/analytics/react';
 import { CreateProjectModal } from './components/CreateProjectModal';
 import { HomeDashboard } from './components/HomeDashboard';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -301,6 +302,7 @@ export default function App() {
       )}
 
       <OfflineIndicator />
+      <Analytics />
     </div>
   );
 }
