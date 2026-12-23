@@ -17,7 +17,9 @@ import {
   Loader2,
   Moon,
   MoreHorizontal,
+  Package,
   Pencil,
+  PenTool,
   Plus,
   RefreshCw,
   Repeat,
@@ -60,7 +62,9 @@ import type {
   ProjectTemplate,
   TaskRecommendation,
   TrashEntry,
+  WhiteboardBoard,
 } from '../types/project';
+import { BrainstormView } from './BrainstormView';
 import { CalendarTimelineView } from './CalendarTimelineView';
 import { CategoryIcon } from './CategoryIcon';
 import { CoachView } from './CoachView';
@@ -78,6 +82,8 @@ interface HomeDashboardProps {
   coachSessions: CoachSession[];
   customPlaybooks: OfflinePlaybook[];
   activeCoachSessionId: string | null;
+  boards: WhiteboardBoard[];
+  activeBoardId: string | null;
   activeView: DashboardView;
   selectedFolderId: string;
   theme: 'light' | 'dark';
@@ -114,12 +120,18 @@ interface HomeDashboardProps {
   ) => void;
   onSavePlaybook: (playbook: OfflinePlaybook) => void;
   onDeleteCustomPlaybook: (playbookId: string) => void;
+  onSelectBoardId: (id: string | null) => void;
+  onCreateBoard: (title: string, projectId?: string | null) => WhiteboardBoard;
+  onUpdateBoard: (updated: WhiteboardBoard) => void;
+  onDuplicateBoard: (boardId: string) => void;
+  onDeleteBoard: (boardId: string) => void;
   onImportBackup: (
     importedProjects: Project[],
     importedFolders?: ProjectFolder[],
     importedTemplates?: ProjectTemplate[],
     importedCoachSessions?: CoachSession[],
     importedPlaybooks?: OfflinePlaybook[],
+    importedBoards?: WhiteboardBoard[],
   ) => void;
   onRestoreSamples: () => void;
 }
@@ -145,6 +157,8 @@ export function HomeDashboard({
   coachSessions,
   customPlaybooks,
   activeCoachSessionId,
+  boards,
+  activeBoardId,
   activeView,
   selectedFolderId,
   theme,
@@ -176,6 +190,11 @@ export function HomeDashboard({
   onAddCoachStepsToProject,
   onSavePlaybook,
   onDeleteCustomPlaybook,
+  onSelectBoardId,
+  onCreateBoard,
+  onUpdateBoard,
+  onDuplicateBoard,
+  onDeleteBoard,
   onImportBackup,
   onRestoreSamples,
 }: HomeDashboardProps) {
@@ -394,12 +413,13 @@ export function HomeDashboard({
     try {
       const payload = {
         app: 'seamless',
-        version: 4,
+        version: 5,
         exportedAt: new Date().toISOString(),
         folders,
         templates,
         coachSessions,
         customPlaybooks,
+        boards,
         projects,
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], {
@@ -415,7 +435,7 @@ export function HomeDashboard({
       URL.revokeObjectURL(url);
       setBackupNotice({
         type: 'success',
-        message: `Exported ${projects.length} projects, ${folders.length} folders, ${templates.length} templates, and ${coachSessions.length} coach plans.`,
+        message: `Exported ${projects.length} projects, ${boards.length} whiteboards, ${folders.length} folders, and ${coachSessions.length} coach plans.`,
       });
     } catch {
       setBackupNotice({
@@ -450,6 +470,7 @@ export function HomeDashboard({
       let importedTemplates: ProjectTemplate[] | undefined;
       let importedCoachSessions: CoachSession[] | undefined;
       let importedPlaybooks: OfflinePlaybook[] | undefined;
+      let importedBoards: WhiteboardBoard[] | undefined;
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         if ('folders' in parsed && Array.isArray((parsed as { folders: unknown }).folders)) {
           importedFolders = (parsed as { folders: unknown[] }).folders
@@ -483,6 +504,12 @@ export function HomeDashboard({
               Boolean(pb && typeof pb === 'object' && typeof (pb as Partial<OfflinePlaybook>).id === 'string' && Array.isArray((pb as Partial<OfflinePlaybook>).steps)),
           );
         }
+        if ('boards' in parsed && Array.isArray((parsed as { boards: unknown }).boards)) {
+          importedBoards = (parsed as { boards: unknown[] }).boards.filter(
+            (b): b is WhiteboardBoard =>
+              Boolean(b && typeof b === 'object' && typeof (b as Partial<WhiteboardBoard>).id === 'string' && Array.isArray((b as Partial<WhiteboardBoard>).elements)),
+          );
+        }
       }
 
       const validCategories = new Set<ProjectCategory>(CATEGORIES);
@@ -503,6 +530,12 @@ export function HomeDashboard({
           folderId: typeof p.folderId === 'string' ? p.folderId : null,
           notesContent: typeof p.notesContent === 'string' ? p.notesContent : '',
           links: Array.isArray(p.links) ? p.links : [],
+          supplies: p.supplies
+            ? {
+                enabled: Boolean(p.supplies.enabled),
+                items: Array.isArray(p.supplies.items) ? p.supplies.items : [],
+              }
+            : { enabled: false, items: [] },
           budget: p.budget
             ? {
                 enabled: Boolean(p.budget.enabled),
@@ -527,6 +560,7 @@ export function HomeDashboard({
         importedTemplates,
         importedCoachSessions,
         importedPlaybooks,
+        importedBoards,
       );
       setBackupNotice({
         type: 'success',
@@ -701,6 +735,7 @@ export function HomeDashboard({
                 { id: 'projects', label: 'Projects', icon: LayoutGrid, badge: projects.length },
                 { id: 'today', label: 'Today', icon: CalendarClock, badge: todayBadgeCount, urgent: todayBadgeCount > 0 },
                 { id: 'calendar', label: 'Calendar', icon: Calendar },
+                { id: 'brainstorm', label: 'Brainstorm', icon: PenTool, badge: boards.length || undefined },
                 { id: 'coach', label: 'Coach', icon: Compass, badge: coachSessions.length || undefined },
                 { id: 'templates', label: 'Templates', icon: LayoutTemplate, badge: templates.length || undefined },
                 { id: 'trash', label: 'Trash', icon: Trash2, badge: trash.length || undefined },
@@ -799,6 +834,18 @@ export function HomeDashboard({
             projects={projects}
             onOpenProject={onOpenProject}
             onToggleTaskDone={onToggleTaskDone}
+          />
+        ) : activeView === 'brainstorm' ? (
+          <BrainstormView
+            boards={boards}
+            projects={projects}
+            theme={theme}
+            activeBoardId={activeBoardId}
+            onSelectBoardId={onSelectBoardId}
+            onCreateBoard={onCreateBoard}
+            onUpdateBoard={onUpdateBoard}
+            onDuplicateBoard={onDuplicateBoard}
+            onDeleteBoard={onDeleteBoard}
           />
         ) : activeView === 'coach' ? (
           <CoachView
@@ -1476,28 +1523,42 @@ export function HomeDashboard({
                           )}
                         </div>
 
-                        {project.budget?.enabled && (() => {
-                          const bSummary = getBudgetSummary(project.budget);
-                          const pillColor = bSummary.isOverBudget
-                            ? 'text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800/70'
-                            : bSummary.isNearLimit
-                              ? 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800/70'
-                              : 'text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700/80';
-                          return (
-                            <div className="mt-3">
-                              <span
-                                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-mono tabular-nums border ${pillColor}`}
-                              >
-                                <Wallet className="w-3 h-3 shrink-0" aria-hidden="true" />
-                                <span>
-                                  {bSummary.totalBudget > 0
-                                    ? `${formatCurrency(bSummary.totalSpent)} / ${formatCurrency(bSummary.totalBudget)} spent`
-                                    : `${formatCurrency(bSummary.totalSpent)} spent`}
+                        {(project.budget?.enabled || project.supplies?.enabled) && (
+                          <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                            {project.budget?.enabled && (() => {
+                              const bSummary = getBudgetSummary(project.budget);
+                              const pillColor = bSummary.isOverBudget
+                                ? 'text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800/70'
+                                : bSummary.isNearLimit
+                                  ? 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800/70'
+                                  : 'text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700/80';
+                              return (
+                                <span
+                                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-mono tabular-nums border ${pillColor}`}
+                                >
+                                  <Wallet className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                  <span>
+                                    {bSummary.totalBudget > 0
+                                      ? `${formatCurrency(bSummary.totalSpent)} / ${formatCurrency(bSummary.totalBudget)} spent`
+                                      : `${formatCurrency(bSummary.totalSpent)} spent`}
+                                  </span>
                                 </span>
-                              </span>
-                            </div>
-                          );
-                        })()}
+                              );
+                            })()}
+                            {project.supplies?.enabled && (() => {
+                              const items = project.supplies.items || [];
+                              const have = items.filter((i) => i.status === 'have').length;
+                              return (
+                                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-mono tabular-nums border text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/60 border-violet-200 dark:border-violet-800/70">
+                                  <Package className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                  <span>
+                                    {have}/{items.length} supplies
+                                  </span>
+                                </span>
+                              );
+                            })()}
+                          </div>
+                        )}
                       </div>
 
                       {/* Progress Footer */}

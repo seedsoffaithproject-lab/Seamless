@@ -10,6 +10,7 @@ import {
   LayoutTemplate,
   Loader2,
   Moon,
+  Package,
   Plus,
   Printer,
   ShieldAlert,
@@ -47,6 +48,7 @@ import type {
   ProjectFolder,
   ProjectLink,
   ProjectStatus,
+  ProjectSupplies,
   ProjectTask,
   SidekickPayload,
   TaskPriority,
@@ -58,6 +60,7 @@ import { PresetDetailsFields } from './PresetDetailsFields';
 import { ProjectNotesLinksPanel } from './ProjectNotesLinksPanel';
 import { ProjectSummaryModal } from './ProjectSummaryModal';
 import { SidekickDrawer } from './SidekickDrawer';
+import { SuppliesPanel } from './SuppliesPanel';
 import { TaskBoard } from './TaskBoard';
 
 interface ProjectWorkspaceProps {
@@ -165,6 +168,20 @@ export function ProjectWorkspace({
       budget: {
         ...project.budget,
         enabled: !project.budget.enabled,
+      },
+    });
+  };
+
+  const handleSuppliesChange = (nextSupplies: ProjectSupplies) => {
+    patchProject({ supplies: nextSupplies });
+  };
+
+  const handleToggleSuppliesEnabled = () => {
+    const current = project.supplies ?? { enabled: false, items: [] };
+    patchProject({
+      supplies: {
+        ...current,
+        enabled: !current.enabled,
       },
     });
   };
@@ -492,6 +509,20 @@ export function ProjectWorkspace({
 
             <button
               type="button"
+              aria-pressed={Boolean(project.supplies?.enabled)}
+              onClick={handleToggleSuppliesEnabled}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                project.supplies?.enabled
+                  ? 'border-violet-300 dark:border-violet-800/80 bg-violet-50 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300'
+                  : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Package className="w-3.5 h-3.5" />
+              <span>{project.supplies?.enabled ? 'Supplies: On' : 'Supplies'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleExportProjectIcs}
               title="Export project milestones & dated tasks to .ics calendar"
               aria-label="Export to Calendar (.ics)"
@@ -639,6 +670,14 @@ export function ProjectWorkspace({
         {/* Optional Budget Tracker Panel */}
         {project.budget.enabled && (
           <BudgetPanel project={project} onChangeBudget={handleBudgetChange} />
+        )}
+
+        {/* Optional Collapsible Supplies List Panel */}
+        {project.supplies?.enabled && (
+          <SuppliesPanel
+            supplies={project.supplies}
+            onChangeSupplies={handleSuppliesChange}
+          />
         )}
 
         {/* AI Auto-Populate Bar */}

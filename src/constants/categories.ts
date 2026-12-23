@@ -9,6 +9,7 @@ import type {
   ProjectCategory,
   ProjectPresetDetails,
   ProjectStatus,
+  ProjectSupplies,
   TaskPriority,
   TaskPresetDetails,
   TaskStatus,
@@ -181,6 +182,13 @@ export function createDefaultBudget(enabled = false, totalBudget = 0): ProjectBu
   return {
     enabled,
     totalBudget,
+    items: [],
+  };
+}
+
+export function createDefaultSupplies(enabled = false): ProjectSupplies {
+  return {
+    enabled,
     items: [],
   };
 }
@@ -452,6 +460,13 @@ export function duplicateProject(project: Project): Project {
         id: `b-copy-${Date.now()}-${idx}-${suffix}`,
       })),
     },
+    supplies: {
+      enabled: Boolean(project.supplies?.enabled),
+      items: (project.supplies?.items || []).map((item, idx) => ({
+        ...item,
+        id: `sup-copy-${Date.now()}-${idx}-${suffix}`,
+      })),
+    },
     tasks: project.tasks.map((t, idx) => ({
       ...t,
       id: `task-copy-${Date.now()}-${idx}-${suffix}`,
@@ -513,6 +528,14 @@ export function createTemplateFromProject(
     })),
     notesContent: project.notesContent ?? '',
     links: project.links?.map((l) => ({ ...l })) ?? [],
+    suppliesEnabled: Boolean(project.supplies?.enabled),
+    suppliesItems: (project.supplies?.items || []).map((i) => ({
+      name: i.name,
+      quantity: i.quantity,
+      category: i.category,
+      notes: i.notes,
+      estimatedCost: i.estimatedCost,
+    })),
     createdAt: new Date().toISOString(),
   };
 }
@@ -541,6 +564,18 @@ export function createProjectFromTemplate(
         estimatedCost: i.estimatedCost,
         actualCost: 0,
         paid: false,
+      })),
+    },
+    supplies: {
+      enabled: Boolean(template.suppliesEnabled),
+      items: (template.suppliesItems || []).map((i, idx) => ({
+        id: `sup-tpl-${Date.now()}-${idx}-${suffix}`,
+        name: i.name,
+        quantity: i.quantity,
+        category: i.category,
+        status: 'needed' as const,
+        notes: i.notes,
+        estimatedCost: i.estimatedCost,
       })),
     },
     tasks: template.tasks.map((t, idx) => ({

@@ -10,6 +10,7 @@ import {
   convertProjectCategory,
   createDefaultBudget,
   createDefaultPresetDetails,
+  createDefaultSupplies,
   createProjectFromTemplate,
   createTemplateFromProject,
   duplicateProject,
@@ -32,6 +33,7 @@ import type {
   ProjectTemplate,
   TaskPriority,
   TrashEntry,
+  WhiteboardBoard,
 } from './types/project';
 
 const PROJECTS_STORAGE_KEY = 'nexusplan_projects_v1';
@@ -40,6 +42,7 @@ const TEMPLATES_STORAGE_KEY = 'seamless_templates_v1';
 const TRASH_STORAGE_KEY = 'seamless_trash_v1';
 const COACH_SESSIONS_STORAGE_KEY = 'seamless_coach_sessions_v1';
 const CUSTOM_PLAYBOOKS_STORAGE_KEY = 'seamless_custom_playbooks_v1';
+const BOARDS_STORAGE_KEY = 'seamless_boards_v1';
 const THEME_STORAGE_KEY = 'nexusplan_theme_v1';
 
 const VALID_FOLDER_COLORS = new Set<FolderColor>(FOLDER_COLORS);
@@ -77,6 +80,12 @@ function normalizeProjects(items: Project[]): Project[] {
             items: Array.isArray(budget.items) ? budget.items : [],
           }
         : createDefaultBudget(false, 0),
+      supplies: p.supplies
+        ? {
+            enabled: Boolean(p.supplies.enabled),
+            items: Array.isArray(p.supplies.items) ? p.supplies.items : [],
+          }
+        : createDefaultSupplies(false),
       tasks: (p.tasks || []).map((t) => ({
         ...t,
         estimatedTime: t.estimatedTime ?? '',
@@ -165,6 +174,57 @@ export default function App() {
     loadJsonArray<OfflinePlaybook>(CUSTOM_PLAYBOOKS_STORAGE_KEY),
   );
   const [activeCoachSessionId, setActiveCoachSessionId] = useState<string | null>(null);
+  const [boards, setBoards] = useState<WhiteboardBoard[]>(() => {
+    const stored = loadJsonArray<WhiteboardBoard>(BOARDS_STORAGE_KEY);
+    if (stored.length > 0) return stored;
+    const now = new Date().toISOString();
+    return [
+      {
+        id: 'board-default-1',
+        title: 'Main Brainstorm',
+        projectId: null,
+        background: 'dots',
+        elements: [
+          {
+            id: 'wb-welcome-note',
+            type: 'sticky',
+            x: 100,
+            y: 100,
+            width: 220,
+            height: 150,
+            text: 'Welcome to your Brainstorm Board!\n\nDraw, drop text boxes, shapes, arrows, and sticky notes.',
+            fillColor: '#fef08a',
+            color: '#0f172a',
+          },
+          {
+            id: 'wb-welcome-box',
+            type: 'rect',
+            x: 410,
+            y: 120,
+            width: 200,
+            height: 90,
+            color: '#4f46e5',
+            fillColor: '#ede9fe',
+            strokeWidth: 2,
+            label: 'Core Idea',
+          },
+          {
+            id: 'wb-welcome-arrow',
+            type: 'arrow',
+            x1: 325,
+            y1: 170,
+            x2: 405,
+            y2: 165,
+            color: '#4f46e5',
+            strokeWidth: 2,
+          },
+        ],
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+  });
+  const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
 
   const [dashboardView, setDashboardView] = useState<DashboardView>('projects');
   const [selectedFolderId, setSelectedFolderId] = useState<string>('ALL');
@@ -251,6 +311,14 @@ export default function App() {
       // Ignore quota errors
     }
   }, [customPlaybooks]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(BOARDS_STORAGE_KEY, JSON.stringify(boards));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [boards]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -653,12 +721,60 @@ export default function App() {
     showToast(`Added ${steps.length} ${steps.length === 1 ? 'step' : 'steps'} to project.`);
   };
 
+  const handleCreateBoard = (title: string, projectId?: string | null): WhiteboardBoard => {
+    const now = new Date().toISOString();
+    const created: WhiteboardBoard = {
+      id: `board-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: title.trim() || `Board ${boards.length + 1}`,
+      projectId: projectId ?? null,
+      background: 'dots',
+      elements: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    setBoards((prev) => [...prev, created]);
+    return created;
+  };
+
+  const handleUpdateBoard = (updated: WhiteboardBoard) => {
+    setBoards((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+  };
+
+  const handleDuplicateBoard = (boardId: string) => {
+    const source = boards.find((b) => b.id === boardId);
+    if (!source) return;
+    const now = new Date().toISOString();
+    const copy: WhiteboardBoard = {
+      ...source,
+      id: `board-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: `${source.title} (Copy)`,
+      elements: JSON.parse(JSON.stringify(source.elements)) as WhiteboardBoard['elements'],
+      createdAt: now,
+      updatedAt: now,
+    };
+    setBoards((prev) => [...prev, copy]);
+    setActiveBoardId(copy.id);
+    showToast('Whiteboard duplicated.');
+  };
+
+  const handleDeleteBoard = (boardId: string) => {
+    setBoards((prev) => {
+      const next = prev.filter((b) => b.id !== boardId);
+      if (activeBoardId === boardId) {
+        setActiveBoardId(next[0]?.id ?? null);
+      }
+      return next;
+    });
+    showToast('Whiteboard deleted.');
+  };
+
   const handleImportBackup = (
     importedProjects: Project[],
     importedFolders?: ProjectFolder[],
     importedTemplates?: ProjectTemplate[],
     importedCoachSessions?: CoachSession[],
     importedPlaybooks?: OfflinePlaybook[],
+    importedBoards?: WhiteboardBoard[],
   ) => {
     setProjects(normalizeProjects(importedProjects));
     if (importedFolders) {
@@ -672,6 +788,10 @@ export default function App() {
     }
     if (importedPlaybooks) {
       setCustomPlaybooks(importedPlaybooks);
+    }
+    if (importedBoards) {
+      setBoards(importedBoards);
+      setActiveBoardId(importedBoards[0]?.id ?? null);
     }
     setSelectedFolderId('ALL');
     setActiveProjectId(null);
@@ -719,6 +839,8 @@ export default function App() {
           coachSessions={coachSessions}
           customPlaybooks={customPlaybooks}
           activeCoachSessionId={activeCoachSessionId}
+          boards={boards}
+          activeBoardId={activeBoardId}
           activeView={dashboardView}
           selectedFolderId={selectedFolderId}
           theme={theme}
@@ -750,6 +872,11 @@ export default function App() {
           onAddCoachStepsToProject={handleAddCoachStepsToProject}
           onSavePlaybook={handleSaveCustomPlaybook}
           onDeleteCustomPlaybook={handleDeleteCustomPlaybook}
+          onSelectBoardId={setActiveBoardId}
+          onCreateBoard={handleCreateBoard}
+          onUpdateBoard={handleUpdateBoard}
+          onDuplicateBoard={handleDuplicateBoard}
+          onDeleteBoard={handleDeleteBoard}
           onImportBackup={handleImportBackup}
           onRestoreSamples={handleRestoreSamples}
         />

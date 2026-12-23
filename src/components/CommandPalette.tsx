@@ -9,6 +9,7 @@ import {
   LayoutGrid,
   LayoutTemplate,
   Moon,
+  PenTool,
   Plus,
   Search,
   Sun,
@@ -224,12 +225,13 @@ export function CommandPalette({
                 <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                   Views
                 </p>
-                <div className="grid grid-cols-2 sm:grid-cols-6 gap-1 px-1">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 px-1">
                   {(
                     [
                       { id: 'projects', label: 'Projects', icon: LayoutGrid },
                       { id: 'today', label: 'Today', icon: CalendarClock },
                       { id: 'calendar', label: 'Calendar', icon: Calendar },
+                      { id: 'brainstorm', label: 'Brainstorm', icon: PenTool },
                       { id: 'coach', label: 'Coach', icon: Compass },
                       { id: 'templates', label: 'Templates', icon: LayoutTemplate },
                       { id: 'trash', label: 'Trash', icon: Trash2 },

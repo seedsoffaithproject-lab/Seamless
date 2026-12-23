@@ -207,6 +207,7 @@ export interface Project {
   folderId?: string | null;
   presetDetails: PresetDetailsByCategory;
   budget: ProjectBudget;
+  supplies?: ProjectSupplies;
   tasks: ProjectTask[];
   notesContent?: string;
   links?: ProjectLink[];
@@ -237,6 +238,14 @@ export interface ProjectTemplate {
   }>;
   notesContent?: string;
   links?: ProjectLink[];
+  suppliesEnabled?: boolean;
+  suppliesItems?: Array<{
+    name: string;
+    quantity: string;
+    category: string;
+    notes: string;
+    estimatedCost?: number;
+  }>;
   createdAt: string;
   isBuiltIn?: boolean;
 }
@@ -259,7 +268,115 @@ export interface TrashedTask {
 
 export type TrashEntry = TrashedProject | TrashedTask;
 
-export type DashboardView = 'projects' | 'today' | 'calendar' | 'coach' | 'templates' | 'trash';
+export type DashboardView =
+  | 'projects'
+  | 'today'
+  | 'calendar'
+  | 'brainstorm'
+  | 'coach'
+  | 'templates'
+  | 'trash';
+
+export type SupplyStatus = 'needed' | 'ordered' | 'have';
+
+export interface SupplyItem {
+  id: string;
+  name: string;
+  quantity: string;
+  category: string;
+  status: SupplyStatus;
+  notes: string;
+  estimatedCost?: number;
+}
+
+export interface ProjectSupplies {
+  enabled: boolean;
+  items: SupplyItem[];
+}
+
+export type WhiteboardTool =
+  | 'select'
+  | 'pen'
+  | 'highlighter'
+  | 'eraser'
+  | 'text'
+  | 'sticky'
+  | 'rect'
+  | 'ellipse'
+  | 'diamond'
+  | 'triangle'
+  | 'line'
+  | 'arrow';
+
+export type WhiteboardBackground = 'dots' | 'grid' | 'blank';
+
+export interface WhiteboardPoint {
+  x: number;
+  y: number;
+}
+
+export type WhiteboardElement =
+  | {
+      id: string;
+      type: 'pen' | 'highlighter';
+      points: WhiteboardPoint[];
+      color: string;
+      strokeWidth: number;
+    }
+  | {
+      id: string;
+      type: 'rect' | 'ellipse' | 'diamond' | 'triangle';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      color: string;
+      fillColor: string;
+      strokeWidth: number;
+      label?: string;
+    }
+  | {
+      id: string;
+      type: 'line' | 'arrow';
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      color: string;
+      strokeWidth: number;
+    }
+  | {
+      id: string;
+      type: 'text';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      text: string;
+      color: string;
+      fontSize: number;
+    }
+  | {
+      id: string;
+      type: 'sticky';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      text: string;
+      fillColor: string;
+      color: string;
+    };
+
+export interface WhiteboardBoard {
+  id: string;
+  title: string;
+  projectId?: string | null;
+  background: WhiteboardBackground;
+  elements: WhiteboardElement[];
+  createdAt: string;
+  updatedAt: string;
+}
 
 export type CoachMode = 'ai' | 'offline';
 
