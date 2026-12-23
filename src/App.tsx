@@ -1,25 +1,45 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { CommandPalette } from './components/CommandPalette';
 import { CreateProjectModal } from './components/CreateProjectModal';
 import { HomeDashboard } from './components/HomeDashboard';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ProjectWorkspace } from './components/ProjectWorkspace';
+import { UndoToast } from './components/UndoToast';
 import {
   FOLDER_COLORS,
   convertProjectCategory,
   createDefaultBudget,
+  createDefaultPresetDetails,
+  createProjectFromTemplate,
+  createTemplateFromProject,
   duplicateProject,
 } from './constants/categories';
 import { SAMPLE_PROJECTS } from './data/sampleProjects';
+import { addDaysIso, sanitizeExternalUrl, toLocalDateIso } from './utils/dateAndExport';
 import type {
+  CoachSession,
+  CoachSource,
+  CoachStep,
+  DashboardView,
   EventPresetDetails,
   FolderColor,
+  OfflinePlaybook,
   Project,
   ProjectCategory,
   ProjectFolder,
+  ProjectLink,
+  ProjectTask,
+  ProjectTemplate,
+  TaskPriority,
+  TrashEntry,
 } from './types/project';
 
 const PROJECTS_STORAGE_KEY = 'nexusplan_projects_v1';
 const FOLDERS_STORAGE_KEY = 'seamless_folders_v1';
+const TEMPLATES_STORAGE_KEY = 'seamless_templates_v1';
+const TRASH_STORAGE_KEY = 'seamless_trash_v1';
+const COACH_SESSIONS_STORAGE_KEY = 'seamless_coach_sessions_v1';
+const CUSTOM_PLAYBOOKS_STORAGE_KEY = 'seamless_custom_playbooks_v1';
 const THEME_STORAGE_KEY = 'nexusplan_theme_v1';
 
 const VALID_FOLDER_COLORS = new Set<FolderColor>(FOLDER_COLORS);
@@ -47,6 +67,8 @@ function normalizeProjects(items: Project[]): Project[] {
     return {
       ...p,
       folderId: typeof p.folderId === 'string' ? p.folderId : null,
+      notesContent: typeof p.notesContent === 'string' ? p.notesContent : '',
+      links: Array.isArray(p.links) ? p.links : [],
       presetDetails,
       budget: budget
         ? {
@@ -58,6 +80,7 @@ function normalizeProjects(items: Project[]): Project[] {
       tasks: (p.tasks || []).map((t) => ({
         ...t,
         estimatedTime: t.estimatedTime ?? '',
+        subtasks: Array.isArray(t.subtasks) ? t.subtasks : [],
       })),
     };
   });
@@ -89,17 +112,17 @@ function loadInitialProjects(): Project[] {
   return SAMPLE_PROJECTS;
 }
 
-function loadInitialFolders(): ProjectFolder[] {
+function loadJsonArray<T>(key: string): T[] {
   try {
-    const raw = window.localStorage.getItem(FOLDERS_STORAGE_KEY);
+    const raw = window.localStorage.getItem(key);
     if (raw !== null) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
-        return normalizeFolders(parsed as ProjectFolder[]);
+        return parsed as T[];
       }
     }
   } catch {
-    // Fall back to empty list
+    // Ignore storage parse error
   }
   return [];
 }
@@ -119,15 +142,68 @@ function loadInitialTheme(): 'light' | 'dark' {
   return 'light';
 }
 
+interface ToastState {
+  message: string;
+  onUndo?: () => void;
+}
+
 export default function App() {
   const [projects, setProjects] = useState<Project[]>(loadInitialProjects);
-  const [folders, setFolders] = useState<ProjectFolder[]>(loadInitialFolders);
+  const [folders, setFolders] = useState<ProjectFolder[]>(() =>
+    normalizeFolders(loadJsonArray<ProjectFolder>(FOLDERS_STORAGE_KEY)),
+  );
+  const [templates, setTemplates] = useState<ProjectTemplate[]>(() =>
+    loadJsonArray<ProjectTemplate>(TEMPLATES_STORAGE_KEY),
+  );
+  const [trash, setTrash] = useState<TrashEntry[]>(() =>
+    loadJsonArray<TrashEntry>(TRASH_STORAGE_KEY),
+  );
+  const [coachSessions, setCoachSessions] = useState<CoachSession[]>(() =>
+    loadJsonArray<CoachSession>(COACH_SESSIONS_STORAGE_KEY),
+  );
+  const [customPlaybooks, setCustomPlaybooks] = useState<OfflinePlaybook[]>(() =>
+    loadJsonArray<OfflinePlaybook>(CUSTOM_PLAYBOOKS_STORAGE_KEY),
+  );
+  const [activeCoachSessionId, setActiveCoachSessionId] = useState<string | null>(null);
+
+  const [dashboardView, setDashboardView] = useState<DashboardView>('projects');
   const [selectedFolderId, setSelectedFolderId] = useState<string>('ALL');
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [paletteState, setPaletteState] = useState<{
+    open: boolean;
+    mode: 'commands' | 'quick_task';
+  }>({ open: false, mode: 'commands' });
   const [theme, setTheme] = useState<'light' | 'dark'>(loadInitialTheme);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
-  // Sync projects to localStorage automatically
+  const showToast = (message: string, onUndo?: () => void) => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToast({ message, onUndo });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 5500);
+  };
+
+  // Global Cmd/Ctrl + K Command Palette shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteState((prev) =>
+          prev.open ? { open: false, mode: 'commands' } : { open: true, mode: 'commands' },
+        );
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Persist to localStorage automatically
   useEffect(() => {
     try {
       window.localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify(projects));
@@ -136,16 +212,46 @@ export default function App() {
     }
   }, [projects]);
 
-  // Sync folders to localStorage automatically
   useEffect(() => {
     try {
       window.localStorage.setItem(FOLDERS_STORAGE_KEY, JSON.stringify(folders));
     } catch {
-      // Ignore quota errors gracefully
+      // Ignore quota errors
     }
   }, [folders]);
 
-  // Sync theme class on <html> and localStorage
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(TEMPLATES_STORAGE_KEY, JSON.stringify(templates));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [templates]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(TRASH_STORAGE_KEY, JSON.stringify(trash));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [trash]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(COACH_SESSIONS_STORAGE_KEY, JSON.stringify(coachSessions));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [coachSessions]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CUSTOM_PLAYBOOKS_STORAGE_KEY, JSON.stringify(customPlaybooks));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [customPlaybooks]);
+
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') {
@@ -176,10 +282,95 @@ export default function App() {
   };
 
   const handleDeleteProject = (projectId: string) => {
+    const target = projects.find((p) => p.id === projectId);
+    if (!target) return;
+
+    const trashId = `trash-p-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const entry: TrashEntry = {
+      kind: 'project',
+      id: trashId,
+      deletedAt: new Date().toISOString(),
+      project: target,
+    };
+
     setProjects((prev) => prev.filter((p) => p.id !== projectId));
+    setTrash((prev) => [entry, ...prev]);
     if (activeProjectId === projectId) {
       setActiveProjectId(null);
     }
+
+    showToast(`Moved "${target.title}" to Trash.`, () => {
+      handleRestoreTrash(trashId);
+    });
+  };
+
+  const handleDeleteTask = (projectId: string, task: ProjectTask) => {
+    const project = projects.find((p) => p.id === projectId);
+    if (!project) return;
+
+    const trashId = `trash-t-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const entry: TrashEntry = {
+      kind: 'task',
+      id: trashId,
+      deletedAt: new Date().toISOString(),
+      projectId: project.id,
+      projectTitle: project.title,
+      task,
+    };
+
+    setProjects((prev) =>
+      prev.map((p) =>
+        p.id === projectId
+          ? {
+              ...p,
+              tasks: p.tasks.filter((t) => t.id !== task.id),
+              updatedAt: new Date().toISOString(),
+            }
+          : p,
+      ),
+    );
+    setTrash((prev) => [entry, ...prev]);
+
+    showToast(`Moved task "${task.title}" to Trash.`, () => {
+      handleRestoreTrash(trashId);
+    });
+  };
+
+  const handleRestoreTrash = (trashId: string) => {
+    setTrash((currentTrash) => {
+      const entry = currentTrash.find((e) => e.id === trashId);
+      if (!entry) return currentTrash;
+
+      if (entry.kind === 'project') {
+        setProjects((prev) =>
+          prev.some((p) => p.id === entry.project.id) ? prev : [entry.project, ...prev],
+        );
+      } else {
+        setProjects((prev) => {
+          const exists = prev.some((p) => p.id === entry.projectId);
+          if (!exists) return prev;
+          return prev.map((p) =>
+            p.id === entry.projectId
+              ? p.tasks.some((t) => t.id === entry.task.id)
+                ? p
+                : { ...p, tasks: [entry.task, ...p.tasks], updatedAt: new Date().toISOString() }
+              : p,
+          );
+        });
+      }
+
+      return currentTrash.filter((e) => e.id !== trashId);
+    });
+    setToast(null);
+  };
+
+  const handlePermanentDeleteTrash = (trashId: string) => {
+    setTrash((prev) => prev.filter((e) => e.id !== trashId));
+  };
+
+  const handleEmptyTrash = () => {
+    setTrash([]);
+    showToast('Trash emptied.');
   };
 
   const handleDuplicateProject = (projectId: string) => {
@@ -192,12 +383,100 @@ export default function App() {
       next.splice(idx + 1, 0, copy);
       return next;
     });
+    showToast('Project duplicated.');
   };
 
   const handleConvertCategory = (projectId: string, targetCategory: ProjectCategory) => {
     setProjects((prev) =>
       prev.map((p) => (p.id === projectId ? convertProjectCategory(p, targetCategory) : p)),
     );
+  };
+
+  const handleSaveAsTemplate = (project: Project) => {
+    const template = createTemplateFromProject(
+      project,
+      `${project.title} Template`,
+      `Saved from ${project.category} project with ${project.tasks.length} tasks.`,
+    );
+    setTemplates((prev) => [template, ...prev]);
+    showToast(`Saved "${template.name}" to Templates.`);
+  };
+
+  const handleUseTemplate = (template: ProjectTemplate) => {
+    const defaultFolder =
+      selectedFolderId !== 'ALL' && selectedFolderId !== 'UNFILED' ? selectedFolderId : null;
+    const created = createProjectFromTemplate(template, template.name, defaultFolder);
+    setProjects((prev) => [created, ...prev]);
+    setDashboardView('projects');
+    setActiveProjectId(created.id);
+    showToast(`Created "${created.title}" from template.`);
+  };
+
+  const handleDeleteTemplate = (templateId: string) => {
+    setTemplates((prev) => prev.filter((t) => t.id !== templateId));
+    showToast('Template deleted.');
+  };
+
+  const handleToggleTaskDoneGlobal = (projectId: string, taskId: string) => {
+    setProjects((prev) =>
+      prev.map((p) => {
+        if (p.id !== projectId) return p;
+        return {
+          ...p,
+          updatedAt: new Date().toISOString(),
+          tasks: p.tasks.map((t) =>
+            t.id === taskId ? { ...t, status: t.status === 'done' ? 'todo' : 'done' } : t,
+          ),
+        };
+      }),
+    );
+  };
+
+  const handleRescheduleTaskGlobal = (
+    projectId: string,
+    taskId: string,
+    newDueDate: string,
+  ) => {
+    setProjects((prev) =>
+      prev.map((p) => {
+        if (p.id !== projectId) return p;
+        return {
+          ...p,
+          updatedAt: new Date().toISOString(),
+          tasks: p.tasks.map((t) => (t.id === taskId ? { ...t, dueDate: newDueDate } : t)),
+        };
+      }),
+    );
+    showToast(`Rescheduled task to ${newDueDate}.`);
+  };
+
+  const handleQuickAddTask = (
+    projectId: string,
+    title: string,
+    priority: TaskPriority,
+    dueDate: string,
+  ) => {
+    const newTask: ProjectTask = {
+      id: `task-qc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title,
+      dueDate,
+      priority,
+      estimatedTime: '',
+      notes: '',
+      status: 'todo',
+      createdAt: new Date().toISOString(),
+      subtasks: [],
+    };
+
+    const projectTitle = projects.find((p) => p.id === projectId)?.title ?? 'project';
+    setProjects((prev) =>
+      prev.map((p) =>
+        p.id === projectId
+          ? { ...p, tasks: [newTask, ...p.tasks], updatedAt: new Date().toISOString() }
+          : p,
+      ),
+    );
+    showToast(`Added "${title}" to ${projectTitle}.`);
   };
 
   const handleSaveFolder = (name: string, color: FolderColor, existingId?: string) => {
@@ -219,7 +498,6 @@ export default function App() {
 
   const handleDeleteFolder = (folderId: string) => {
     setFolders((prev) => prev.filter((f) => f.id !== folderId));
-    // Move projects back to Unfiled / All Projects without deleting them
     setProjects((prev) =>
       prev.map((p) => (p.folderId === folderId ? { ...p, folderId: null } : p)),
     );
@@ -238,13 +516,162 @@ export default function App() {
     );
   };
 
+  const handleCreateCoachSession = (session: CoachSession) => {
+    setCoachSessions((prev) => [session, ...prev]);
+  };
+
+  const handleUpdateCoachSession = (updated: CoachSession) => {
+    setCoachSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+  };
+
+  const handleDeleteCoachSession = (sessionId: string) => {
+    setCoachSessions((prev) => prev.filter((s) => s.id !== sessionId));
+    if (activeCoachSessionId === sessionId) {
+      setActiveCoachSessionId(null);
+    }
+    showToast('Coach plan deleted.');
+  };
+
+  const handleSaveCustomPlaybook = (playbook: OfflinePlaybook) => {
+    setCustomPlaybooks((prev) => [playbook, ...prev]);
+    showToast(`Saved "${playbook.title}" to offline playbooks.`);
+  };
+
+  const handleDeleteCustomPlaybook = (playbookId: string) => {
+    setCustomPlaybooks((prev) => prev.filter((pb) => pb.id !== playbookId));
+    showToast('Saved playbook deleted.');
+  };
+
+  const coachStepToTask = (step: CoachStep, idx: number, baseIsoDate: string): ProjectTask => {
+    const dueDate =
+      typeof step.suggestedDueDays === 'number'
+        ? addDaysIso(baseIsoDate, Math.max(0, step.suggestedDueDays))
+        : '';
+    const notesLines = [
+      step.summary,
+      step.proTip ? `Tip: ${step.proTip}` : '',
+      step.pitfall ? `Watch out: ${step.pitfall}` : '',
+    ].filter(Boolean);
+
+    return {
+      id: `task-coach-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      title: step.title,
+      dueDate,
+      priority: step.priority,
+      estimatedTime: step.estimatedTime,
+      notes: notesLines.join('\n\n'),
+      status: step.completed ? 'done' : 'todo',
+      createdAt: new Date().toISOString(),
+      subtasks: step.checklist.map((item, subIdx) => ({
+        id: `sub-coach-${Date.now()}-${idx}-${subIdx}`,
+        title: item,
+        done: step.checkedItems.includes(subIdx),
+      })),
+    };
+  };
+
+  const coachSourcesToLinks = (sources: CoachSource[]): ProjectLink[] => {
+    const result: ProjectLink[] = [];
+    for (let idx = 0; idx < sources.length; idx += 1) {
+      const src = sources[idx];
+      const safeUrl = sanitizeExternalUrl(src.url);
+      if (!safeUrl) continue;
+      result.push({
+        id: `link-coach-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+        label: src.title || safeUrl,
+        url: safeUrl,
+        tag: 'Reference',
+      });
+    }
+    return result;
+  };
+
+  const handleCreateProjectFromCoach = (session: CoachSession) => {
+    const nowIso = new Date().toISOString();
+    const todayIso = toLocalDateIso(new Date());
+    const defaultFolder =
+      selectedFolderId !== 'ALL' && selectedFolderId !== 'UNFILED' ? selectedFolderId : null;
+
+    const notesParts = [
+      session.summary,
+      session.keyTakeaways.length > 0
+        ? `\nKey Best Practices:\n${session.keyTakeaways.map((t) => `- ${t}`).join('\n')}`
+        : '',
+      session.watchOuts.length > 0
+        ? `\nWatch-Outs:\n${session.watchOuts.map((w) => `- ${w}`).join('\n')}`
+        : '',
+    ].filter(Boolean);
+
+    const newProject: Project = {
+      id: `proj-coach-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: session.goal.slice(0, 80),
+      category: session.category,
+      status: 'Planning',
+      folderId: defaultFolder,
+      presetDetails: createDefaultPresetDetails(session.category),
+      budget: createDefaultBudget(false, 0),
+      tasks: session.steps.map((s, idx) => coachStepToTask(s, idx, todayIso)),
+      notesContent: notesParts.join('\n'),
+      links: coachSourcesToLinks(session.sources),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    setProjects((prev) => [newProject, ...prev]);
+    setActiveCoachSessionId(null);
+    setDashboardView('projects');
+    setActiveProjectId(newProject.id);
+    showToast(`Created project "${newProject.title}" from Coach plan.`);
+  };
+
+  const handleAddCoachStepsToProject = (
+    projectId: string,
+    steps: CoachStep[],
+    sources: CoachSource[],
+    includeSourcesAsLinks: boolean,
+  ) => {
+    const todayIso = toLocalDateIso(new Date());
+    const newTasks = steps.map((s, idx) => coachStepToTask(s, idx, todayIso));
+    const incomingLinks = includeSourcesAsLinks ? coachSourcesToLinks(sources) : [];
+
+    setProjects((prev) =>
+      prev.map((p) => {
+        if (p.id !== projectId) return p;
+        const existingUrls = new Set((p.links || []).map((l) => l.url));
+        const mergedLinks = [
+          ...(p.links || []),
+          ...incomingLinks.filter((l) => !existingUrls.has(l.url)),
+        ];
+        return {
+          ...p,
+          tasks: [...newTasks, ...p.tasks],
+          links: mergedLinks,
+          updatedAt: new Date().toISOString(),
+        };
+      }),
+    );
+    showToast(`Added ${steps.length} ${steps.length === 1 ? 'step' : 'steps'} to project.`);
+  };
+
   const handleImportBackup = (
     importedProjects: Project[],
     importedFolders?: ProjectFolder[],
+    importedTemplates?: ProjectTemplate[],
+    importedCoachSessions?: CoachSession[],
+    importedPlaybooks?: OfflinePlaybook[],
   ) => {
     setProjects(normalizeProjects(importedProjects));
     if (importedFolders) {
       setFolders(normalizeFolders(importedFolders));
+    }
+    if (importedTemplates) {
+      setTemplates(importedTemplates);
+    }
+    if (importedCoachSessions) {
+      setCoachSessions(importedCoachSessions);
+    }
+    if (importedPlaybooks) {
+      setCustomPlaybooks(importedPlaybooks);
     }
     setSelectedFolderId('ALL');
     setActiveProjectId(null);
@@ -263,29 +690,66 @@ export default function App() {
       {activeProject ? (
         <ProjectWorkspace
           project={activeProject}
+          allProjects={projects}
           folders={folders}
+          coachSessions={coachSessions}
+          customPlaybooks={customPlaybooks}
           theme={theme}
           onToggleTheme={toggleTheme}
           onBackHome={() => setActiveProjectId(null)}
           onUpdateProject={handleUpdateProject}
           onConvertCategory={handleConvertCategory}
+          onDeleteTask={handleDeleteTask}
+          onSaveAsTemplate={handleSaveAsTemplate}
+          onOpenCommandPalette={() => setPaletteState({ open: true, mode: 'commands' })}
+          onCreateCoachSession={handleCreateCoachSession}
+          onUpdateCoachSession={handleUpdateCoachSession}
+          onDeleteCoachSession={handleDeleteCoachSession}
+          onCreateProjectFromCoach={handleCreateProjectFromCoach}
+          onAddCoachStepsToProject={handleAddCoachStepsToProject}
+          onSavePlaybook={handleSaveCustomPlaybook}
+          onDeleteCustomPlaybook={handleDeleteCustomPlaybook}
         />
       ) : (
         <HomeDashboard
           projects={projects}
           folders={folders}
+          templates={templates}
+          trash={trash}
+          coachSessions={coachSessions}
+          customPlaybooks={customPlaybooks}
+          activeCoachSessionId={activeCoachSessionId}
+          activeView={dashboardView}
           selectedFolderId={selectedFolderId}
           theme={theme}
           onToggleTheme={toggleTheme}
+          onChangeView={setDashboardView}
           onSelectFolder={setSelectedFolderId}
           onSaveFolder={handleSaveFolder}
           onDeleteFolder={handleDeleteFolder}
           onMoveProjectToFolder={handleMoveProjectToFolder}
           onOpenProject={(id) => setActiveProjectId(id)}
           onOpenCreateModal={() => setIsCreateModalOpen(true)}
+          onOpenCommandPalette={(mode = 'commands') => setPaletteState({ open: true, mode })}
           onDeleteProject={handleDeleteProject}
           onDuplicateProject={handleDuplicateProject}
           onConvertCategory={handleConvertCategory}
+          onSaveAsTemplate={handleSaveAsTemplate}
+          onUseTemplate={handleUseTemplate}
+          onDeleteTemplate={handleDeleteTemplate}
+          onToggleTaskDone={handleToggleTaskDoneGlobal}
+          onRescheduleTask={handleRescheduleTaskGlobal}
+          onRestoreTrash={handleRestoreTrash}
+          onPermanentDeleteTrash={handlePermanentDeleteTrash}
+          onEmptyTrash={handleEmptyTrash}
+          onSelectCoachSessionId={setActiveCoachSessionId}
+          onCreateCoachSession={handleCreateCoachSession}
+          onUpdateCoachSession={handleUpdateCoachSession}
+          onDeleteCoachSession={handleDeleteCoachSession}
+          onCreateProjectFromCoach={handleCreateProjectFromCoach}
+          onAddCoachStepsToProject={handleAddCoachStepsToProject}
+          onSavePlaybook={handleSaveCustomPlaybook}
+          onDeleteCustomPlaybook={handleDeleteCustomPlaybook}
           onImportBackup={handleImportBackup}
           onRestoreSamples={handleRestoreSamples}
         />
@@ -297,6 +761,34 @@ export default function App() {
           defaultFolderId={selectedFolderId}
           onClose={() => setIsCreateModalOpen(false)}
           onCreate={handleCreateProject}
+        />
+      )}
+
+      {paletteState.open && (
+        <CommandPalette
+          initialMode={paletteState.mode}
+          projects={projects}
+          folders={folders}
+          theme={theme}
+          activeProjectId={activeProjectId}
+          onClose={() => setPaletteState({ open: false, mode: 'commands' })}
+          onOpenProject={(id) => setActiveProjectId(id)}
+          onNavigateView={(view) => {
+            setActiveProjectId(null);
+            setDashboardView(view);
+          }}
+          onSelectFolder={setSelectedFolderId}
+          onCreateProject={() => setIsCreateModalOpen(true)}
+          onToggleTheme={toggleTheme}
+          onQuickAddTask={handleQuickAddTask}
+        />
+      )}
+
+      {toast && (
+        <UndoToast
+          message={toast.message}
+          onUndo={toast.onUndo}
+          onDismiss={() => setToast(null)}
         />
       )}
 

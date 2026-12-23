@@ -2,12 +2,16 @@ import { useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  CalendarPlus,
   ChevronDown,
   ChevronUp,
+  Compass,
   Folder,
+  LayoutTemplate,
   Loader2,
   Moon,
   Plus,
+  Printer,
   ShieldAlert,
   Sparkles,
   Sun,
@@ -27,8 +31,13 @@ import {
   runCategorySidekick,
   runPreMortemCheck,
 } from '../services/geminiClient';
+import { exportProjectsToIcs } from '../utils/dateAndExport';
 import type {
   BudgetItem,
+  CoachSession,
+  CoachSource,
+  CoachStep,
+  OfflinePlaybook,
   OtherPresetDetails,
   PreMortemRisk,
   PresetDetailsByCategory,
@@ -36,6 +45,7 @@ import type {
   ProjectBudget,
   ProjectCategory,
   ProjectFolder,
+  ProjectLink,
   ProjectStatus,
   ProjectTask,
   SidekickPayload,
@@ -43,18 +53,39 @@ import type {
 } from '../types/project';
 import { BudgetPanel } from './BudgetPanel';
 import { CategoryIcon } from './CategoryIcon';
+import { CoachView } from './CoachView';
 import { PresetDetailsFields } from './PresetDetailsFields';
+import { ProjectNotesLinksPanel } from './ProjectNotesLinksPanel';
+import { ProjectSummaryModal } from './ProjectSummaryModal';
 import { SidekickDrawer } from './SidekickDrawer';
 import { TaskBoard } from './TaskBoard';
 
 interface ProjectWorkspaceProps {
   project: Project;
+  allProjects: Project[];
   folders: ProjectFolder[];
+  coachSessions: CoachSession[];
+  customPlaybooks: OfflinePlaybook[];
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   onBackHome: () => void;
   onUpdateProject: (updated: Project) => void;
   onConvertCategory: (projectId: string, targetCategory: ProjectCategory) => void;
+  onDeleteTask: (projectId: string, task: ProjectTask) => void;
+  onSaveAsTemplate: (project: Project) => void;
+  onOpenCommandPalette: () => void;
+  onCreateCoachSession: (session: CoachSession) => void;
+  onUpdateCoachSession: (updated: CoachSession) => void;
+  onDeleteCoachSession: (sessionId: string) => void;
+  onCreateProjectFromCoach: (session: CoachSession) => void;
+  onAddCoachStepsToProject: (
+    projectId: string,
+    steps: CoachStep[],
+    sources: CoachSource[],
+    includeSourcesAsLinks: boolean,
+  ) => void;
+  onSavePlaybook: (playbook: OfflinePlaybook) => void;
+  onDeleteCustomPlaybook: (playbookId: string) => void;
 }
 
 const VALID_PRIORITIES = new Set<TaskPriority>(['Low', 'Medium', 'High', 'Urgent']);
@@ -68,14 +99,30 @@ function normalizePriority(val: unknown): TaskPriority {
 
 export function ProjectWorkspace({
   project,
+  allProjects,
   folders,
+  coachSessions,
+  customPlaybooks,
   theme,
   onToggleTheme,
   onBackHome,
   onUpdateProject,
   onConvertCategory,
+  onDeleteTask,
+  onSaveAsTemplate,
+  onOpenCommandPalette,
+  onCreateCoachSession,
+  onUpdateCoachSession,
+  onDeleteCoachSession,
+  onCreateProjectFromCoach,
+  onAddCoachStepsToProject,
+  onSavePlaybook,
+  onDeleteCustomPlaybook,
 }: ProjectWorkspaceProps) {
   const [isPresetExpanded, setIsPresetExpanded] = useState(true);
+  const [isSummaryOpen, setIsSummaryOpen] = useState(false);
+  const [isCoachOpen, setIsCoachOpen] = useState(false);
+  const [activeCoachSessionId, setActiveCoachSessionId] = useState<string | null>(null);
   const [aiNotes, setAiNotes] = useState('');
   const [isAutoPopulating, setIsAutoPopulating] = useState(false);
   const [isCheckingRisks, setIsCheckingRisks] = useState(false);
@@ -124,6 +171,25 @@ export function ProjectWorkspace({
 
   const handleTasksChange = (nextTasks: ProjectTask[]) => {
     patchProject({ tasks: nextTasks });
+  };
+
+  const handleNotesChange = (notesContent: string) => {
+    patchProject({ notesContent });
+  };
+
+  const handleLinksChange = (links: ProjectLink[]) => {
+    patchProject({ links });
+  };
+
+  const handleExportProjectIcs = () => {
+    const count = exportProjectsToIcs([project], project.title || 'seamless-project');
+    setAiBanner({
+      type: count > 0 ? 'success' : 'error',
+      message:
+        count > 0
+          ? `Exported ${count} dated ${count === 1 ? 'event' : 'events'} to .ics calendar file.`
+          : 'No dated target date or incomplete dated tasks found to export.',
+    });
   };
 
   const handleCategorySwitch = (targetCategory: ProjectCategory) => {
@@ -194,6 +260,7 @@ export function ProjectWorkspace({
           notes: String(t.notes || '').trim(),
           status: 'todo',
           createdAt: nowIso,
+          subtasks: [],
         }),
       );
 
@@ -300,6 +367,7 @@ export function ProjectWorkspace({
       notes: `Pre-mortem mitigation for: ${risk.title}`,
       status: 'todo',
       createdAt: new Date().toISOString(),
+      subtasks: [],
     };
     patchProject({ tasks: [newTask, ...project.tasks] });
     setAddedMitigations((prev) => ({ ...prev, [index]: true }));
@@ -310,6 +378,7 @@ export function ProjectWorkspace({
     const stamped = tasksToAdd.map((t) => ({
       ...t,
       createdAt: t.createdAt ?? nowIso,
+      subtasks: t.subtasks ?? [],
     }));
     patchProject({ tasks: [...stamped, ...project.tasks] });
   };
@@ -326,16 +395,16 @@ export function ProjectWorkspace({
   return (
     <div className="min-h-screen flex flex-col">
       {/* Workspace Top Navigation */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+      <header className="print-hide sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <button
               type="button"
               onClick={onBackHome}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Back to Home</span>
+              <span>Home</span>
             </button>
 
             <span
@@ -359,9 +428,9 @@ export function ProjectWorkspace({
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             {folders.length > 0 && (
-              <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200">
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200">
                 <Folder className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
                 <select
                   aria-label="Project Folder"
@@ -385,7 +454,7 @@ export function ProjectWorkspace({
               title="Convert Category"
               value={project.category}
               onChange={(e) => handleCategorySwitch(e.target.value as ProjectCategory)}
-              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
             >
               {CATEGORIES.map((c) => (
                 <option key={c} value={c}>
@@ -398,7 +467,7 @@ export function ProjectWorkspace({
               aria-label="Project Status"
               value={project.status}
               onChange={(e) => patchProject({ status: e.target.value as ProjectStatus })}
-              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
             >
               {PROJECT_STATUSES.map((s) => (
                 <option key={s} value={s}>
@@ -411,38 +480,92 @@ export function ProjectWorkspace({
               type="button"
               aria-pressed={project.budget.enabled}
               onClick={handleToggleBudgetEnabled}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
                 project.budget.enabled
                   ? 'border-emerald-300 dark:border-emerald-800/80 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
                   : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
               }`}
             >
               <Wallet className="w-3.5 h-3.5" />
-              <span>{project.budget.enabled ? 'Budget: On' : 'Budget: Off'}</span>
+              <span>{project.budget.enabled ? 'Budget: On' : 'Budget'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportProjectIcs}
+              title="Export project milestones & dated tasks to .ics calendar"
+              aria-label="Export to Calendar (.ics)"
+              className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <CalendarPlus className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSaveAsTemplate(project)}
+              title="Save as reusable template"
+              aria-label="Save as Template"
+              className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <LayoutTemplate className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsSummaryOpen(true)}
+              title="Shareable Summary / Print PDF"
+              aria-label="Shareable Summary / Print PDF"
+              className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenCommandPalette}
+              title="Command Palette (Ctrl/Cmd + K)"
+              className="hidden sm:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              ⌘K
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveCoachSessionId(null);
+                setIsCoachOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-indigo-200 dark:border-indigo-800/80 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-950 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Compass className="w-3.5 h-3.5" />
+              <span>Coach</span>
             </button>
 
             <button
               type="button"
               onClick={handleRunSidekick}
               disabled={isSidekickLoading}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border ${meta.borderAccent} ${meta.bgTint} ${meta.textAccent} hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-60 whitespace-nowrap`}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border ${meta.borderAccent} ${meta.bgTint} ${meta.textAccent} hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-60 whitespace-nowrap`}
             >
               <Wand2 className="w-3.5 h-3.5" />
-              <span>{meta.sidekickLabel}</span>
+              <span className="hidden xl:inline">{meta.sidekickLabel}</span>
+              <span className="xl:hidden">Sidekick</span>
             </button>
 
             <button
               type="button"
               onClick={handleRunPreMortem}
               disabled={isCheckingRisks}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-amber-300 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-amber-300 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
             >
               {isCheckingRisks ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
                 <ShieldAlert className="w-3.5 h-3.5" />
               )}
-              <span>{isCheckingRisks ? 'Analyzing...' : 'Pre-Mortem Risk Check'}</span>
+              <span className="hidden lg:inline">
+                {isCheckingRisks ? 'Analyzing...' : 'Risk Check'}
+              </span>
             </button>
 
             <button
@@ -458,8 +581,8 @@ export function ProjectWorkspace({
       </header>
 
       {/* Main Workspace Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-        {/* Category Preset Details Card (Expandable/Collapsible) */}
+      <main className="print-hide flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+        {/* Category Preset Details Card */}
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
           <button
             type="button"
@@ -504,6 +627,14 @@ export function ProjectWorkspace({
             </div>
           )}
         </section>
+
+        {/* Rich Notes & Saved Links Panel */}
+        <ProjectNotesLinksPanel
+          notesContent={project.notesContent ?? ''}
+          links={project.links ?? []}
+          onChangeNotes={handleNotesChange}
+          onChangeLinks={handleLinksChange}
+        />
 
         {/* Optional Budget Tracker Panel */}
         {project.budget.enabled && (
@@ -651,8 +782,14 @@ export function ProjectWorkspace({
           category={project.category}
           tasks={project.tasks}
           onChangeTasks={handleTasksChange}
+          onDeleteTask={(task) => onDeleteTask(project.id, task)}
         />
       </main>
+
+      {/* Shareable Summary / Print Modal */}
+      {isSummaryOpen && (
+        <ProjectSummaryModal project={project} onClose={() => setIsSummaryOpen(false)} />
+      )}
 
       {/* Category-Adaptive AI Sidekick Drawer */}
       {isSidekickOpen && (
@@ -666,6 +803,56 @@ export function ProjectWorkspace({
           onAddTasks={handleAddTasksFromSidekick}
           onApplyOtherFields={handleApplyOtherFields}
         />
+      )}
+
+      {/* Embedded Dual-Mode Coach Modal */}
+      {isCoachOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/60 backdrop-blur-xs p-3 sm:p-6 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Project Coach"
+          onClick={() => setIsCoachOpen(false)}
+        >
+          <div
+            className="w-full max-w-5xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 shadow-2xl overflow-hidden my-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <Compass className="w-4 h-4 text-indigo-500 shrink-0" />
+                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  Coach for {project.title}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCoachOpen(false)}
+                aria-label="Close Coach"
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 sm:p-6 max-h-[80vh] overflow-y-auto">
+              <CoachView
+                sessions={coachSessions}
+                customPlaybooks={customPlaybooks}
+                projects={allProjects}
+                embeddedProject={project}
+                activeSessionId={activeCoachSessionId}
+                onSelectSessionId={setActiveCoachSessionId}
+                onCreateSession={onCreateCoachSession}
+                onUpdateSession={onUpdateCoachSession}
+                onDeleteSession={onDeleteCoachSession}
+                onCreateProjectFromSession={onCreateProjectFromCoach}
+                onAddStepsToProject={onAddCoachStepsToProject}
+                onSavePlaybook={onSavePlaybook}
+                onDeleteCustomPlaybook={onDeleteCustomPlaybook}
+              />
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -15,6 +15,21 @@ export interface ProjectFolder {
   createdAt: string;
 }
 
+export interface Subtask {
+  id: string;
+  title: string;
+  done: boolean;
+}
+
+export type ProjectLinkTag = 'Doc' | 'Design' | 'Vendor' | 'Reference' | 'Repo' | 'Other';
+
+export interface ProjectLink {
+  id: string;
+  label: string;
+  url: string;
+  tag: ProjectLinkTag;
+}
+
 export interface EventPresetDetails {
   eventDateTime: string;
   venueLocation: string;
@@ -89,6 +104,7 @@ export interface ProjectTask {
   notes: string;
   status: TaskStatus;
   createdAt?: string;
+  subtasks?: Subtask[];
 }
 
 export interface PreMortemRisk {
@@ -192,7 +208,131 @@ export interface Project {
   presetDetails: PresetDetailsByCategory;
   budget: ProjectBudget;
   tasks: ProjectTask[];
+  notesContent?: string;
+  links?: ProjectLink[];
   createdAt: string;
   updatedAt: string;
   lastRisks?: PreMortemRisk[];
 }
+
+export interface ProjectTemplate {
+  id: string;
+  name: string;
+  description?: string;
+  category: ProjectCategory;
+  presetDetails: PresetDetailsByCategory;
+  budgetEnabled: boolean;
+  totalBudget: number;
+  budgetItems: Array<{
+    name: string;
+    category: string;
+    estimatedCost: number;
+  }>;
+  tasks: Array<{
+    title: string;
+    priority: TaskPriority;
+    estimatedTime: string;
+    notes: string;
+    subtasks?: string[];
+  }>;
+  notesContent?: string;
+  links?: ProjectLink[];
+  createdAt: string;
+  isBuiltIn?: boolean;
+}
+
+export interface TrashedProject {
+  kind: 'project';
+  id: string;
+  deletedAt: string;
+  project: Project;
+}
+
+export interface TrashedTask {
+  kind: 'task';
+  id: string;
+  deletedAt: string;
+  projectId: string;
+  projectTitle: string;
+  task: ProjectTask;
+}
+
+export type TrashEntry = TrashedProject | TrashedTask;
+
+export type DashboardView = 'projects' | 'today' | 'calendar' | 'coach' | 'templates' | 'trash';
+
+export type CoachMode = 'ai' | 'offline';
+
+export type CoachDepth = 'quick' | 'balanced' | 'deep';
+
+export interface CoachSource {
+  title: string;
+  url: string;
+}
+
+export interface CoachFollowUp {
+  id: string;
+  question: string;
+  answer: string;
+  sources: CoachSource[];
+  createdAt: string;
+}
+
+export interface CoachStep {
+  id: string;
+  title: string;
+  phase?: string;
+  summary: string;
+  checklist: string[];
+  checkedItems: number[];
+  proTip: string;
+  pitfall?: string;
+  estimatedTime: string;
+  priority: TaskPriority;
+  suggestedDueDays?: number;
+  completed: boolean;
+  followUps?: CoachFollowUp[];
+}
+
+export interface CoachSession {
+  id: string;
+  mode: CoachMode;
+  goal: string;
+  category: ProjectCategory;
+  summary: string;
+  keyTakeaways: string[];
+  watchOuts: string[];
+  steps: CoachStep[];
+  sources: CoachSource[];
+  searchQueries: string[];
+  currentStepIndex: number;
+  linkedProjectId?: string;
+  createdAt: string;
+  updatedAt: string;
+  playbookTitle?: string;
+}
+
+export interface OfflinePlaybook {
+  id: string;
+  title: string;
+  category: ProjectCategory;
+  description: string;
+  timeframeLabel: string;
+  keywords: string[];
+  summary: string;
+  keyTakeaways: string[];
+  watchOuts: string[];
+  steps: Array<{
+    title: string;
+    phase?: string;
+    summary: string;
+    checklist: string[];
+    proTip: string;
+    pitfall?: string;
+    estimatedTime: string;
+    priority: TaskPriority;
+    suggestedDueDays: number;
+  }>;
+  isCustom?: boolean;
+}
+

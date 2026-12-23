@@ -455,9 +455,265 @@ export function duplicateProject(project: Project): Project {
     tasks: project.tasks.map((t, idx) => ({
       ...t,
       id: `task-copy-${Date.now()}-${idx}-${suffix}`,
+      subtasks: t.subtasks?.map((s, sIdx) => ({
+        ...s,
+        id: `sub-copy-${Date.now()}-${idx}-${sIdx}-${suffix}`,
+      })),
+    })),
+    notesContent: project.notesContent ?? '',
+    links: project.links?.map((l, idx) => ({
+      ...l,
+      id: `link-copy-${Date.now()}-${idx}-${suffix}`,
     })),
     createdAt: now,
     updatedAt: now,
     lastRisks: undefined,
   };
 }
+
+export function createTemplateFromProject(
+  project: Project,
+  name: string,
+  description?: string,
+): import('../types/project').ProjectTemplate {
+  const cleanedPreset = JSON.parse(JSON.stringify(project.presetDetails)) as Record<string, string>;
+  // Clear instance-specific dates so reused templates start fresh
+  for (const key of [
+    'eventDateTime',
+    'hardPublishingDeadline',
+    'startDate',
+    'targetLaunchDate',
+    'dueDateTime',
+    'targetCompletionDate',
+  ]) {
+    if (key in cleanedPreset) {
+      cleanedPreset[key] = '';
+    }
+  }
+
+  return {
+    id: `tpl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: name.trim() || `${project.title} Template`,
+    description: description?.trim() || '',
+    category: project.category,
+    presetDetails: cleanedPreset as unknown as PresetDetailsByCategory,
+    budgetEnabled: project.budget.enabled,
+    totalBudget: project.budget.totalBudget,
+    budgetItems: project.budget.items.map((i) => ({
+      name: i.name,
+      category: i.category,
+      estimatedCost: i.estimatedCost,
+    })),
+    tasks: project.tasks.map((t) => ({
+      title: t.title,
+      priority: t.priority,
+      estimatedTime: t.estimatedTime,
+      notes: t.notes,
+      subtasks: t.subtasks?.map((s) => s.title) ?? [],
+    })),
+    notesContent: project.notesContent ?? '',
+    links: project.links?.map((l) => ({ ...l })) ?? [],
+    createdAt: new Date().toISOString(),
+  };
+}
+
+export function createProjectFromTemplate(
+  template: import('../types/project').ProjectTemplate,
+  titleOverride?: string,
+  folderId?: string | null,
+): Project {
+  const now = new Date().toISOString();
+  const suffix = Math.random().toString(36).slice(2, 6);
+  return {
+    id: `proj-${Date.now()}-${suffix}`,
+    title: titleOverride?.trim() || template.name,
+    category: template.category,
+    status: 'Planning',
+    folderId: folderId ?? null,
+    presetDetails: JSON.parse(JSON.stringify(template.presetDetails)) as PresetDetailsByCategory,
+    budget: {
+      enabled: template.budgetEnabled,
+      totalBudget: template.totalBudget,
+      items: template.budgetItems.map((i, idx) => ({
+        id: `b-tpl-${Date.now()}-${idx}-${suffix}`,
+        name: i.name,
+        category: i.category,
+        estimatedCost: i.estimatedCost,
+        actualCost: 0,
+        paid: false,
+      })),
+    },
+    tasks: template.tasks.map((t, idx) => ({
+      id: `task-tpl-${Date.now()}-${idx}-${suffix}`,
+      title: t.title,
+      dueDate: '',
+      priority: t.priority,
+      estimatedTime: t.estimatedTime,
+      notes: t.notes,
+      status: 'todo',
+      createdAt: now,
+      subtasks: t.subtasks?.map((stTitle, sIdx) => ({
+        id: `sub-tpl-${Date.now()}-${idx}-${sIdx}-${suffix}`,
+        title: stTitle,
+        done: false,
+      })),
+    })),
+    notesContent: template.notesContent ?? '',
+    links: template.links?.map((l, idx) => ({
+      ...l,
+      id: `link-tpl-${Date.now()}-${idx}-${suffix}`,
+    })),
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export const BUILTIN_TEMPLATES: import('../types/project').ProjectTemplate[] = [
+  {
+    id: 'builtin-event-workshop',
+    name: 'Live Workshop / Meetup',
+    description: 'Venue setup, vendor check-ins, attendee comms, and day-of checklist.',
+    category: 'Event',
+    presetDetails: {
+      eventDateTime: '',
+      venueLocation: '',
+      estimatedGuestCount: '50',
+      themeDressCode: 'Smart Casual',
+      keyVendorsContacts: '',
+    },
+    budgetEnabled: true,
+    totalBudget: 3500,
+    budgetItems: [
+      { name: 'Venue Rental', category: 'Venue', estimatedCost: 1500 },
+      { name: 'Refreshments & Catering', category: 'Catering', estimatedCost: 1200 },
+      { name: 'AV & Recording', category: 'AV & Tech', estimatedCost: 500 },
+      { name: 'Signage & Print', category: 'Print', estimatedCost: 300 },
+    ],
+    tasks: [
+      {
+        title: 'Confirm venue booking and AV specs',
+        priority: 'High',
+        estimatedTime: '1h',
+        notes: 'Verify Wi-Fi speed, seating layout, and load-in access.',
+        subtasks: ['Sign venue agreement', 'Confirm mic/projector count', 'Get parking details'],
+      },
+      {
+        title: 'Publish registration page and open RSVPs',
+        priority: 'High',
+        estimatedTime: '45m',
+        notes: 'Collect dietary preferences.',
+      },
+      {
+        title: 'Finalize catering headcount',
+        priority: 'Medium',
+        estimatedTime: '30m',
+        notes: 'Send final count 5 days before event.',
+      },
+      {
+        title: 'Send 48-hour attendee reminder email',
+        priority: 'Low',
+        estimatedTime: '20m',
+        notes: 'Include map, arrival time, and contact phone.',
+      },
+    ],
+    notesContent: '## Day-of Checklist Notes\n- Arrive 90 mins early for load-in\n- Test slides & microphones before doors open',
+    links: [],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    isBuiltIn: true,
+  },
+  {
+    id: 'builtin-creative-video',
+    name: 'Video / Content Release',
+    description: 'End-to-end scripting, shoot prep, editing, and publishing pipeline.',
+    category: 'Creative',
+    presetDetails: {
+      mediumFormat: 'Video (YouTube + Short Cutdowns)',
+      targetAudiencePlatform: 'YouTube & Social',
+      moodAestheticKeywords: 'Crisp, clean lighting, energetic pacing',
+      deliverableSpecsDimensions: '4K 16:9 Master + 9:16 vertical clips',
+      hardPublishingDeadline: '',
+    },
+    budgetEnabled: false,
+    totalBudget: 0,
+    budgetItems: [],
+    tasks: [
+      {
+        title: 'Outline hook, key beats, and call-to-action',
+        priority: 'High',
+        estimatedTime: '1.5h',
+        notes: 'Draft 3 alternative opening hooks.',
+        subtasks: ['Write 3 title candidates', 'Draft opening 15 seconds', 'Sketch visual B-roll list'],
+      },
+      {
+        title: 'Record A-roll and capture B-roll inserts',
+        priority: 'High',
+        estimatedTime: '3h',
+        notes: 'Check audio levels and white balance.',
+      },
+      {
+        title: 'Edit rough cut, add sound mix & captions',
+        priority: 'Medium',
+        estimatedTime: '3h',
+        notes: 'Export master and 2 vertical teaser clips.',
+      },
+      {
+        title: 'Design thumbnail and schedule publish',
+        priority: 'Medium',
+        estimatedTime: '45m',
+        notes: 'Write SEO description and chapters.',
+      },
+    ],
+    notesContent: '',
+    links: [],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    isBuiltIn: true,
+  },
+  {
+    id: 'builtin-project-sprint',
+    name: '2-Week Feature Sprint',
+    description: 'Scope, build, QA, and launch checklist for product or client deliverables.',
+    category: 'Project',
+    presetDetails: {
+      objectiveScopeSummary: '',
+      startDate: '',
+      targetLaunchDate: '',
+      leadOwnerStakeholders: '',
+      primarySuccessMetric: '',
+      riskLevel: 'Medium',
+    },
+    budgetEnabled: false,
+    totalBudget: 0,
+    budgetItems: [],
+    tasks: [
+      {
+        title: 'Lock scope, acceptance criteria, and edge cases',
+        priority: 'Urgent',
+        estimatedTime: '1h',
+        notes: 'Align with stakeholders before kickoff.',
+      },
+      {
+        title: 'Complete core implementation & unit checks',
+        priority: 'High',
+        estimatedTime: '6h',
+        notes: '',
+        subtasks: ['Build main flow', 'Handle empty/error states', 'Review responsive layout'],
+      },
+      {
+        title: 'Run QA walkthrough and fix blockers',
+        priority: 'High',
+        estimatedTime: '2h',
+        notes: 'Verify desktop & mobile.',
+      },
+      {
+        title: 'Deploy, publish release notes, and monitor',
+        priority: 'Medium',
+        estimatedTime: '45m',
+        notes: '',
+      },
+    ],
+    notesContent: '',
+    links: [],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    isBuiltIn: true,
+  },
+];

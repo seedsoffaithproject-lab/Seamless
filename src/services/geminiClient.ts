@@ -1,11 +1,17 @@
 import type {
+  CoachDepth,
+  CoachSession,
+  CoachSource,
+  CoachStep,
   CrossProjectConflict,
   PreMortemRisk,
   Project,
   ProjectCategory,
   SidekickPayload,
+  TaskPriority,
   TaskRecommendation,
 } from '../types/project';
+import { sanitizeExternalUrl } from '../utils/dateAndExport';
 
 const GEMINI_API_URL =
   'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
@@ -730,3 +736,349 @@ ${taskDirective}`;
     data,
   } as SidekickPayload;
 }
+
+interface GroundingEnvelope {
+  error?: { message?: string; status?: string };
+  promptFeedback?: { blockReason?: string };
+  candidates?: Array<{
+    finishReason?: string;
+    content?: { parts?: Array<{ text?: string }> };
+    groundingMetadata?: {
+      webSearchQueries?: string[];
+      groundingChunks?: Array<{
+        web?: { uri?: string; title?: string };
+      }>;
+    };
+  }>;
+}
+
+function extractGroundingData(envelope: GroundingEnvelope): {
+  sources: CoachSource[];
+  searchQueries: string[];
+} {
+  const metadata = envelope.candidates?.[0]?.groundingMetadata;
+  const searchQueries = Array.isArray(metadata?.webSearchQueries)
+    ? metadata.webSearchQueries.filter((q): q is string => typeof q === 'string' && q.trim() !== '')
+    : [];
+
+  const seenUrls = new Set<string>();
+  const sources: CoachSource[] = [];
+  for (const chunk of metadata?.groundingChunks ?? []) {
+    const rawUri = chunk.web?.uri;
+    const safeUrl = sanitizeExternalUrl(rawUri ?? '');
+    if (!safeUrl || seenUrls.has(safeUrl)) continue;
+    seenUrls.add(safeUrl);
+    let fallbackHost = safeUrl;
+    try {
+      fallbackHost = new URL(safeUrl).hostname.replace(/^www\./, '');
+    } catch {
+      // Keep URL fallback
+    }
+    sources.push({
+      title: (chunk.web?.title || fallbackHost).trim(),
+      url: safeUrl,
+    });
+  }
+
+  return { sources, searchQueries };
+}
+
+async function callGeminiWithSearch(prompt: string): Promise<{
+  text: string;
+  sources: CoachSource[];
+  searchQueries: string[];
+}> {
+  const apiKey = getApiKey();
+
+  let response: Response;
+  try {
+    response = await fetch(GEMINI_API_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [{ text: prompt }],
+          },
+        ],
+        tools: [{ google_search: {} }],
+      }),
+    });
+  } catch (networkErr: unknown) {
+    throw new Error(
+      networkErr instanceof Error
+        ? `Network error calling Gemini API: ${networkErr.message}`
+        : 'Network error calling Gemini API.',
+    );
+  }
+
+  const rawText = await response.text();
+  let parsedEnvelope: GroundingEnvelope | null = null;
+  try {
+    parsedEnvelope = rawText ? (JSON.parse(rawText) as GroundingEnvelope) : null;
+  } catch {
+    parsedEnvelope = null;
+  }
+
+  if (!response.ok) {
+    const apiMsg = parsedEnvelope?.error?.message;
+    const fallbackSnippet = rawText ? rawText.slice(0, 220).trim() : response.statusText;
+    throw new Error(
+      apiMsg || `Gemini Search request failed (${response.status}): ${fallbackSnippet}`,
+    );
+  }
+
+  if (!parsedEnvelope) {
+    throw new Error(
+      `Gemini API returned an unexpected non-JSON response: ${rawText.slice(0, 180)}`,
+    );
+  }
+
+  const textParts = parsedEnvelope.candidates?.[0]?.content?.parts
+    ?.map((part) => part.text ?? '')
+    .filter(Boolean)
+    .join('\n')
+    .trim();
+
+  if (!textParts) {
+    const blockReason =
+      parsedEnvelope.promptFeedback?.blockReason ||
+      parsedEnvelope.candidates?.[0]?.finishReason ||
+      'unknown reason';
+    throw new Error(`Gemini returned no grounded content (${blockReason}).`);
+  }
+
+  const { sources, searchQueries } = extractGroundingData(parsedEnvelope);
+  return { text: textParts, sources, searchQueries };
+}
+
+function parseJsonObjectLoose(text: string): Record<string, unknown> | null {
+  const trimmed = text.trim();
+  const candidates: string[] = [trimmed];
+
+  const fencedMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fencedMatch?.[1]) {
+    candidates.unshift(fencedMatch[1].trim());
+  }
+
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    candidates.push(trimmed.slice(firstBrace, lastBrace + 1));
+  }
+
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null;
+}
+
+const COACH_PRIORITIES = new Set<TaskPriority>(['Low', 'Medium', 'High', 'Urgent']);
+
+function normalizeCoachPriority(value: unknown): TaskPriority {
+  if (typeof value === 'string' && COACH_PRIORITIES.has(value as TaskPriority)) {
+    return value as TaskPriority;
+  }
+  return 'Medium';
+}
+
+function fallbackParseStepsFromText(text: string): CoachStep[] {
+  const lines = text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const steps: CoachStep[] = [];
+  for (const line of lines) {
+    const match = line.match(/^(?:Step\s+\d+[:.-]?|\d+[.)]|[-*])\s+(.+)/i);
+    if (!match) continue;
+    const cleaned = match[1].replace(/\*\*/g, '').trim();
+    if (cleaned.length < 4 || cleaned.length > 180) continue;
+    const [titlePart, ...rest] = cleaned.split(/:\s+/);
+    steps.push({
+      id: `coach-step-${Date.now()}-${steps.length}`,
+      title: (titlePart || cleaned).slice(0, 90),
+      phase: steps.length < 2 ? 'Prepare' : steps.length < 5 ? 'Execute' : 'Finish',
+      summary: rest.length > 0 ? rest.join(': ') : cleaned,
+      checklist: [],
+      checkedItems: [],
+      proTip: 'Check your saved source links for detailed examples and templates.',
+      estimatedTime: '45m',
+      priority: steps.length === 0 ? 'High' : 'Medium',
+      suggestedDueDays: Math.min(30, (steps.length + 1) * 2),
+      completed: false,
+      followUps: [],
+    });
+    if (steps.length >= 7) break;
+  }
+  return steps;
+}
+
+export async function runAiWebCoach(params: {
+  goal: string;
+  category: ProjectCategory;
+  depth: CoachDepth;
+  project?: Project | null;
+}): Promise<CoachSession> {
+  const { goal, category, depth, project } = params;
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const stepCountGuide =
+    depth === 'quick' ? '4 to 5 concise steps' : depth === 'deep' ? '7 to 9 detailed steps' : '5 to 7 practical steps';
+
+  const projectContextBlock = project
+    ? `\nExisting Project Context:\n- Title: ${project.title}\n- Category: ${project.category}\n- Status: ${project.status}\n- Existing tasks (${project.tasks.length}): ${project.tasks.slice(0, 12).map((t) => t.title).join('; ') || 'none yet'}\n- Notes excerpt: ${(project.notesContent || '').slice(0, 350)}\n`
+    : '';
+
+  const prompt = `You are a practical, research-backed Step-by-Step Coach inside seamless.
+Today's date is ${todayIso}.
+
+Use Google Search to find current, real-world best practices, common frameworks, realistic timelines, and frequent mistakes people make for the user's goal below. Synthesize what you actually find online into an encouraging, easy-to-follow walkthrough.
+
+User Goal: "${goal.trim()}"
+Category: ${category}
+Detail Depth: ${depth} (${stepCountGuide})${projectContextBlock}
+
+Respond ONLY with a valid JSON object (no extra commentary before or after) matching this exact shape:
+{
+  "summary": "2-3 clear sentences summarizing the best-practice approach found across web sources.",
+  "keyTakeaways": ["3 to 4 crisp headline takeaways grounded in what works best"],
+  "watchOuts": ["2 to 3 common mistakes or pitfalls people run into and how to avoid them"],
+  "steps": [
+    {
+      "title": "Action-oriented step title",
+      "phase": "Short phase label (e.g. Discover, Plan, Build, Launch, Follow-Up)",
+      "summary": "2-3 practical sentences explaining exactly what to do in this step and why.",
+      "checklist": ["2 to 4 concrete micro-actions to check off"],
+      "proTip": "One high-leverage tip from real practitioners.",
+      "pitfall": "One common mistake to avoid on this step.",
+      "estimatedTime": "e.g. 30m, 1.5h, 3h",
+      "priority": "Low | Medium | High | Urgent",
+      "suggestedDueDays": 2
+    }
+  ]
+}
+
+Make sure steps are ordered chronologically with increasing suggestedDueDays integers starting from 1.`;
+
+  const { text, sources, searchQueries } = await callGeminiWithSearch(prompt);
+  const parsed = parseJsonObjectLoose(text);
+
+  const nowIso = new Date().toISOString();
+  let summary = '';
+  let keyTakeaways: string[] = [];
+  let watchOuts: string[] = [];
+  let steps: CoachStep[] = [];
+
+  if (parsed) {
+    summary = typeof parsed.summary === 'string' ? parsed.summary.trim() : '';
+    keyTakeaways = Array.isArray(parsed.keyTakeaways)
+      ? parsed.keyTakeaways.filter((x): x is string => typeof x === 'string' && x.trim() !== '').slice(0, 6)
+      : [];
+    watchOuts = Array.isArray(parsed.watchOuts)
+      ? parsed.watchOuts.filter((x): x is string => typeof x === 'string' && x.trim() !== '').slice(0, 5)
+      : [];
+
+    const rawSteps = Array.isArray(parsed.steps) ? parsed.steps : [];
+    steps = rawSteps
+      .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+      .map((s, idx) => ({
+        id: `coach-step-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+        title: String(s.title || `Step ${idx + 1}`).trim(),
+        phase: typeof s.phase === 'string' && s.phase.trim() ? s.phase.trim() : undefined,
+        summary: String(s.summary || '').trim(),
+        checklist: Array.isArray(s.checklist)
+          ? s.checklist.filter((c): c is string => typeof c === 'string' && c.trim() !== '')
+          : [],
+        checkedItems: [],
+        proTip: typeof s.proTip === 'string' ? s.proTip.trim() : '',
+        pitfall: typeof s.pitfall === 'string' && s.pitfall.trim() ? s.pitfall.trim() : undefined,
+        estimatedTime: typeof s.estimatedTime === 'string' ? s.estimatedTime.trim() : '1h',
+        priority: normalizeCoachPriority(s.priority),
+        suggestedDueDays: Math.max(1, Math.round(Number(s.suggestedDueDays) || (idx + 1) * 2)),
+        completed: false,
+        followUps: [],
+      }));
+  }
+
+  if (steps.length === 0) {
+    steps = fallbackParseStepsFromText(text);
+    if (!summary) {
+      summary = text.replace(/```[\s\S]*?```/g, '').trim().slice(0, 420);
+    }
+  }
+
+  if (steps.length === 0) {
+    steps = [
+      {
+        id: `coach-step-${Date.now()}-0`,
+        title: `Execute: ${goal.trim().slice(0, 60)}`,
+        phase: 'Start',
+        summary: text.trim().slice(0, 600),
+        checklist: ['Review the cited web sources', 'Break this down into your next concrete action'],
+        checkedItems: [],
+        proTip: 'Use the follow-up box below to dig deeper into any part of this plan.',
+        estimatedTime: '1h',
+        priority: 'High',
+        suggestedDueDays: 1,
+        completed: false,
+        followUps: [],
+      },
+    ];
+  }
+
+  return {
+    id: `coach-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    mode: 'ai',
+    goal: goal.trim(),
+    category,
+    summary:
+      summary ||
+      `Here is a web-researched step-by-step plan tailored to "${goal.trim()}".`,
+    keyTakeaways,
+    watchOuts,
+    steps,
+    sources,
+    searchQueries,
+    currentStepIndex: 0,
+    linkedProjectId: project?.id,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+export async function askCoachFollowUp(params: {
+  goal: string;
+  stepTitle: string;
+  stepSummary: string;
+  question: string;
+}): Promise<{
+  answer: string;
+  sources: CoachSource[];
+}> {
+  const { goal, stepTitle, stepSummary, question } = params;
+  const prompt = `You are a concise, practical step-by-step coach helping someone work through a plan.
+Use Google Search if helpful to cite current best practices, tools, benchmarks, or concrete examples.
+
+Overall Goal: "${goal}"
+Current Step: "${stepTitle}" — ${stepSummary}
+User Question: "${question.trim()}"
+
+Give a clear, direct, actionable answer in 1 short paragraph plus up to 3 crisp bullet takeaways (plain text, no JSON).`;
+
+  const { text, sources } = await callGeminiWithSearch(prompt);
+  return {
+    answer: text.trim(),
+    sources,
+  };
+}
+
