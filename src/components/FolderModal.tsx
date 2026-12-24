@@ -1,18 +1,36 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { Folder, X } from 'lucide-react';
 import { FOLDER_COLORS, FOLDER_COLOR_META } from '../constants/categories';
 import type { FolderColor, ProjectFolder } from '../types/project';
+import { flattenFolderTree, getFolderSubtreeIds } from '../utils/folderTree';
 
 interface FolderModalProps {
+  folders: ProjectFolder[];
   initialFolder?: ProjectFolder | null;
+  defaultParentId?: string | null;
   onClose: () => void;
-  onSave: (name: string, color: FolderColor, existingId?: string) => void;
+  onSave: (name: string, color: FolderColor, parentId: string | null, existingId?: string) => void;
 }
 
-export function FolderModal({ initialFolder, onClose, onSave }: FolderModalProps) {
+export function FolderModal({
+  folders,
+  initialFolder,
+  defaultParentId,
+  onClose,
+  onSave,
+}: FolderModalProps) {
   const [name, setName] = useState(initialFolder?.name ?? '');
   const [color, setColor] = useState<FolderColor>(initialFolder?.color ?? 'blue');
+  const [parentId, setParentId] = useState<string>(
+    initialFolder ? initialFolder.parentId || '' : defaultParentId || '',
+  );
   const [error, setError] = useState('');
+
+  // Exclude self and descendants so a folder cannot be nested inside itself
+  const validParents = useMemo(() => {
+    const exclude = initialFolder ? getFolderSubtreeIds(folders, initialFolder.id) : undefined;
+    return flattenFolderTree(folders, exclude);
+  }, [folders, initialFolder]);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -21,7 +39,7 @@ export function FolderModal({ initialFolder, onClose, onSave }: FolderModalProps
       setError('Please enter a folder name.');
       return;
     }
-    onSave(trimmed, color, initialFolder?.id);
+    onSave(trimmed, color, parentId || null, initialFolder?.id);
   };
 
   return (
@@ -39,7 +57,7 @@ export function FolderModal({ initialFolder, onClose, onSave }: FolderModalProps
               id="folder-modal-title"
               className="text-base font-semibold text-slate-900 dark:text-slate-100"
             >
-              {initialFolder ? 'Rename Folder' : 'New Folder'}
+              {initialFolder ? 'Edit / Move Folder' : defaultParentId ? 'New Subfolder' : 'New Folder'}
             </h2>
           </div>
           <button
@@ -69,6 +87,28 @@ export function FolderModal({ initialFolder, onClose, onSave }: FolderModalProps
               className="w-full rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15 dark:focus:ring-slate-100/20"
             />
             {error && <p className="mt-1 text-xs text-rose-600 dark:text-rose-400">{error}</p>}
+          </div>
+
+          <div>
+            <label
+              htmlFor="folder-parent-select"
+              className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5"
+            >
+              Location (Parent Folder)
+            </label>
+            <select
+              id="folder-parent-select"
+              value={parentId}
+              onChange={(e) => setParentId(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-900/15 dark:focus:ring-slate-100/20"
+            >
+              <option value="">Top level (My Folders / Root)</option>
+              {validParents.map(({ folder, depth }) => (
+                <option key={folder.id} value={folder.id}>
+                  {'\u00A0'.repeat(depth * 3)}{depth > 0 ? '└ ' : ''}{folder.name}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div>

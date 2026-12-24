@@ -14,6 +14,7 @@ import type {
   ProjectFolder,
   ProjectStatus,
 } from '../types/project';
+import { flattenFolderTree } from '../utils/folderTree';
 import { CategoryIcon } from './CategoryIcon';
 import { PresetDetailsFields } from './PresetDetailsFields';
 
@@ -71,6 +72,7 @@ export function CreateProjectModal({
       folderId: selectedFolderId || null,
       presetDetails,
       budget: createDefaultBudget(budgetEnabled, totalBudget),
+      files: [],
       tasks: [],
       createdAt: now,
       updatedAt: now,
@@ -146,8 +148,9 @@ export function CreateProjectModal({
                 className="w-full rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-900/15 dark:focus:ring-slate-100/20"
               >
                 <option value="">Unfiled (None)</option>
-                {folders.map((folder) => (
+                {flattenFolderTree(folders).map(({ folder, depth }) => (
                   <option key={folder.id} value={folder.id}>
+                    {depth > 0 ? `${'  '.repeat(depth)}└ ` : ''}
                     {folder.name}
                   </option>
                 ))}

@@ -4,6 +4,7 @@ import {
   BookOpen,
   CheckCircle2,
   Compass,
+  FolderPlus,
   Globe,
   Loader2,
   Search,
@@ -44,7 +45,7 @@ interface CoachViewProps {
   onCreateSession: (session: CoachSession) => void;
   onUpdateSession: (updated: CoachSession) => void;
   onDeleteSession: (sessionId: string) => void;
-  onCreateProjectFromSession: (session: CoachSession) => void;
+  onCreateProjectFromSession: (session: CoachSession, targetCategory?: ProjectCategory) => void;
   onAddStepsToProject: (
     projectId: string,
     steps: CoachStep[],
@@ -239,6 +240,7 @@ export function CoachView({
   if (activeSession) {
     return (
       <CoachWalkthrough
+        key={activeSession.id}
         session={activeSession}
         projects={projects}
         embeddedProject={embeddedProject}
@@ -789,6 +791,30 @@ export function CoachView({
                         style={{ width: `${pct}%` }}
                       />
                     </div>
+                    {!embeddedProject && (
+                      <div
+                        className="pt-2 flex items-center justify-between gap-2"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                          Turn into:
+                        </span>
+                        <div className="flex flex-wrap items-center justify-end gap-1">
+                          {CATEGORIES.map((cat) => (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() => onCreateProjectFromSession(session, cat)}
+                              title={`Create new ${cat} from this Coach plan`}
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-[10px] font-medium text-slate-600 dark:text-slate-300 hover:border-slate-400 dark:hover:border-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+                            >
+                              <FolderPlus className="w-2.5 h-2.5" />
+                              <span>{cat}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               );

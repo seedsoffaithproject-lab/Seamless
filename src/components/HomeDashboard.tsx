@@ -6,11 +6,13 @@ import {
   CalendarClock,
   Check,
   CheckCircle2,
+  ChevronRight,
   Compass,
   Copy,
   Download,
   Folder,
   FolderInput,
+  FolderOpen,
   FolderPlus,
   LayoutGrid,
   LayoutTemplate,
@@ -48,6 +50,15 @@ import {
   recommendBestTask,
 } from '../services/geminiClient';
 import { extractDateIso, isDueToday, isOverdue, toLocalDateIso } from '../utils/dateAndExport';
+import {
+  flattenFolderTree,
+  getChildFolders,
+  getDirectSubfolderCount,
+  getFolderBreadcrumbs,
+  getFolderPathLabel,
+  getFolderSubtreeIds,
+  getRecursiveProjectCount,
+} from '../utils/folderTree';
 import type {
   CoachSession,
   CoachSource,
@@ -68,6 +79,7 @@ import { BrainstormView } from './BrainstormView';
 import { CalendarTimelineView } from './CalendarTimelineView';
 import { CategoryIcon } from './CategoryIcon';
 import { CoachView } from './CoachView';
+import { ExecutiveSummaryPanel } from './ExecutiveSummaryPanel';
 import { FolderModal } from './FolderModal';
 import { PWAInstallButton } from './PWAInstallButton';
 import { TemplatesView } from './TemplatesView';
@@ -90,7 +102,12 @@ interface HomeDashboardProps {
   onToggleTheme: () => void;
   onChangeView: (view: DashboardView) => void;
   onSelectFolder: (folderId: string) => void;
-  onSaveFolder: (name: string, color: FolderColor, existingId?: string) => void;
+  onSaveFolder: (
+    name: string,
+    color: FolderColor,
+    parentId: string | null,
+    existingId?: string,
+  ) => void;
   onDeleteFolder: (folderId: string) => void;
   onMoveProjectToFolder: (projectId: string, folderId: string | null) => void;
   onOpenProject: (projectId: string) => void;
@@ -111,7 +128,7 @@ interface HomeDashboardProps {
   onCreateCoachSession: (session: CoachSession) => void;
   onUpdateCoachSession: (updated: CoachSession) => void;
   onDeleteCoachSession: (sessionId: string) => void;
-  onCreateProjectFromCoach: (session: CoachSession) => void;
+  onCreateProjectFromCoach: (session: CoachSession, targetCategory?: ProjectCategory) => void;
   onAddCoachStepsToProject: (
     projectId: string,
     steps: CoachStep[],
@@ -147,6 +164,7 @@ const QUICK_CONTEXT_PRESETS = [
 ];
 
 const CONFLICT_CACHE_KEY = 'nexusplan_conflict_cache_v1';
+const EXEC_SUMMARY_OPEN_KEY = 'seamless_exec_summary_open_v2';
 const VALID_FOLDER_COLORS = new Set<FolderColor>(FOLDER_COLORS);
 
 export function HomeDashboard({
@@ -206,7 +224,39 @@ export function HomeDashboard({
   // Folder Modal & Inline Delete Confirm state
   const [isFolderModalOpen, setIsFolderModalOpen] = useState(false);
   const [editingFolder, setEditingFolder] = useState<ProjectFolder | null>(null);
+  const [defaultParentIdForModal, setDefaultParentIdForModal] = useState<string | null>(null);
   const [confirmDeleteFolderId, setConfirmDeleteFolderId] = useState<string | null>(null);
+  const [includeSubfolderProjects, setIncludeSubfolderProjects] = useState(false);
+
+  // Executive Summary open/collapsed state persisted in localStorage (collapsed by default)
+  const [isExecSummaryOpen, setIsExecSummaryOpen] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem(EXEC_SUMMARY_OPEN_KEY);
+      if (saved === '1') return true;
+      if (saved === '0') return false;
+    } catch {
+      // Ignore storage access errors
+    }
+    return false;
+  });
+
+  const handleToggleExecSummary = () => {
+    setIsExecSummaryOpen((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(EXEC_SUMMARY_OPEN_KEY, next ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const openNewFolderModal = (parentId: string | null) => {
+    setEditingFolder(null);
+    setDefaultParentIdForModal(parentId);
+    setIsFolderModalOpen(true);
+  };
 
   // Backup Export / Import state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -341,27 +391,70 @@ export function HomeDashboard({
     return () => window.removeEventListener('click', handleOutsideClick);
   }, []);
 
+  const activeFolderIdOrNull =
+    selectedFolderId !== 'ALL' && selectedFolderId !== 'UNFILED' && folderMap.has(selectedFolderId)
+      ? selectedFolderId
+      : null;
+
+  const breadcrumbs = useMemo(
+    () => getFolderBreadcrumbs(folders, activeFolderIdOrNull),
+    [folders, activeFolderIdOrNull],
+  );
+
+  const directSubfolders = useMemo(
+    () =>
+      selectedFolderId === 'UNFILED'
+        ? []
+        : getChildFolders(folders, activeFolderIdOrNull).sort((a, b) =>
+            a.name.localeCompare(b.name),
+          ),
+    [folders, activeFolderIdOrNull, selectedFolderId],
+  );
+
+  const flattenedFolders = useMemo(() => flattenFolderTree(folders), [folders]);
+
+  const subtreeIdsForActiveFolder = useMemo(
+    () => (activeFolderIdOrNull ? getFolderSubtreeIds(folders, activeFolderIdOrNull) : null),
+    [folders, activeFolderIdOrNull],
+  );
+
   const folderFilteredProjects = useMemo(() => {
     if (selectedFolderId === 'ALL') return projects;
     if (selectedFolderId === 'UNFILED') {
       return projects.filter((p) => !p.folderId || !folderMap.has(p.folderId));
     }
+    const shouldIncludeNested = includeSubfolderProjects || searchQuery.trim().length > 0;
+    if (shouldIncludeNested && subtreeIdsForActiveFolder) {
+      return projects.filter((p) => p.folderId && subtreeIdsForActiveFolder.has(p.folderId));
+    }
     return projects.filter((p) => p.folderId === selectedFolderId);
-  }, [projects, selectedFolderId, folderMap]);
+  }, [
+    projects,
+    selectedFolderId,
+    folderMap,
+    includeSubfolderProjects,
+    searchQuery,
+    subtreeIdsForActiveFolder,
+  ]);
+
+  const nestedOnlyProjectCount = useMemo(() => {
+    if (!activeFolderIdOrNull || !subtreeIdsForActiveFolder) return 0;
+    return projects.filter(
+      (p) =>
+        p.folderId &&
+        p.folderId !== activeFolderIdOrNull &&
+        subtreeIdsForActiveFolder.has(p.folderId),
+    ).length;
+  }, [projects, activeFolderIdOrNull, subtreeIdsForActiveFolder]);
 
   const unfiledCount = useMemo(() => {
     return projects.filter((p) => !p.folderId || !folderMap.has(p.folderId)).length;
   }, [projects, folderMap]);
 
-  const countsByFolder = useMemo(() => {
+  const recursiveCountsByFolder = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const f of folders) {
-      counts[f.id] = 0;
-    }
-    for (const p of projects) {
-      if (p.folderId && counts[p.folderId] !== undefined) {
-        counts[p.folderId] += 1;
-      }
+      counts[f.id] = getRecursiveProjectCount(folders, projects, f.id);
     }
     return counts;
   }, [projects, folders]);
@@ -483,6 +576,7 @@ export function HomeDashboard({
               id: f.id,
               name: f.name.trim() || 'Untitled Folder',
               color: VALID_FOLDER_COLORS.has(f.color) ? f.color : 'blue',
+              parentId: typeof f.parentId === 'string' && f.parentId.trim() ? f.parentId : null,
               createdAt: f.createdAt || new Date().toISOString(),
             }));
         }
@@ -530,6 +624,7 @@ export function HomeDashboard({
           folderId: typeof p.folderId === 'string' ? p.folderId : null,
           notesContent: typeof p.notesContent === 'string' ? p.notesContent : '',
           links: Array.isArray(p.links) ? p.links : [],
+          files: Array.isArray(p.files) ? p.files : [],
           supplies: p.supplies
             ? {
                 enabled: Boolean(p.supplies.enabled),
@@ -700,14 +795,13 @@ export function HomeDashboard({
 
             <button
               type="button"
-              onClick={() => {
-                setEditingFolder(null);
-                setIsFolderModalOpen(true);
-              }}
+              onClick={() => openNewFolderModal(activeFolderIdOrNull)}
               className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg text-xs sm:text-sm font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <FolderPlus className="w-4 h-4" />
-              <span className="hidden md:inline">New Folder</span>
+              <span className="hidden md:inline">
+                {activeFolderIdOrNull ? 'New Subfolder' : 'New Folder'}
+              </span>
             </button>
 
             <button
@@ -878,6 +972,15 @@ export function HomeDashboard({
         ) : (
           /* Main Projects Dashboard View */
           <div className="space-y-6">
+            {/* Collapsible Executive Summary Tab with Direct Project Links */}
+            <ExecutiveSummaryPanel
+              projects={projects}
+              folders={folders}
+              isOpen={isExecSummaryOpen}
+              onToggleOpen={handleToggleExecSummary}
+              onOpenProject={onOpenProject}
+            />
+
             {/* Cross-Project Conflict Detector Banner */}
             {!conflictsDismissed && (conflicts.length > 0 || isScanningConflicts || conflictError) && (
               <section
@@ -1057,140 +1160,226 @@ export function HomeDashboard({
               )}
             </section>
 
-            {/* Project Folders Filter Bar */}
-            <section aria-label="Project Folders" className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Folder className="w-4 h-4 text-slate-400 dark:text-slate-500" aria-hidden="true" />
-                  <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    Folders
-                  </h2>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingFolder(null);
-                    setIsFolderModalOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+            {/* Drive-Style Nested Project Folders Browser */}
+            <section aria-label="Project Folders" className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {/* Breadcrumb Navigation */}
+                <nav
+                  aria-label="Folder breadcrumbs"
+                  className="flex flex-wrap items-center gap-1 text-xs font-medium min-w-0"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Folder</span>
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => onSelectFolder('ALL')}
-                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
-                    selectedFolderId === 'ALL'
-                      ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
-                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
-                  }`}
-                >
-                  <span>All Projects</span>
-                  <span className="font-mono tabular-nums text-[11px] opacity-80">
-                    {projects.length}
-                  </span>
-                </button>
-
-                {folders.length > 0 && (
+                  <Folder className="w-4 h-4 text-slate-400 dark:text-slate-500 mr-1 shrink-0" aria-hidden="true" />
                   <button
                     type="button"
-                    onClick={() => onSelectFolder('UNFILED')}
-                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
-                      selectedFolderId === 'UNFILED'
-                        ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
-                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                    onClick={() => {
+                      setIncludeSubfolderProjects(false);
+                      onSelectFolder('ALL');
+                    }}
+                    className={`px-2 py-1 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                      selectedFolderId === 'ALL'
+                        ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                     }`}
                   >
-                    <span>Unfiled</span>
-                    <span className="font-mono tabular-nums text-[11px] opacity-80">
-                      {unfiledCount}
+                    All Projects
+                    <span className="ml-1.5 font-mono tabular-nums text-[11px] opacity-75">
+                      {projects.length}
                     </span>
                   </button>
-                )}
 
-                {folders.map((folder) => {
-                  const cMeta = FOLDER_COLOR_META[folder.color] ?? FOLDER_COLOR_META.blue;
-                  const isSelected = selectedFolderId === folder.id;
-                  const count = countsByFolder[folder.id] ?? 0;
-                  const isConfirmingFolderDelete = confirmDeleteFolderId === folder.id;
+                  {selectedFolderId === 'UNFILED' && (
+                    <>
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span className="px-2 py-1 rounded-md bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 whitespace-nowrap">
+                        Unfiled
+                        <span className="ml-1.5 font-mono tabular-nums text-[11px] opacity-75">
+                          {unfiledCount}
+                        </span>
+                      </span>
+                    </>
+                  )}
 
-                  return (
-                    <div
-                      key={folder.id}
-                      onClick={(e) => e.stopPropagation()}
-                      className={`group inline-flex items-center rounded-lg border transition-colors ${
-                        isSelected
-                          ? cMeta.activeClass
-                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                  {breadcrumbs.map((crumb, idx) => {
+                    const isLast = idx === breadcrumbs.length - 1;
+                    const cMeta = FOLDER_COLOR_META[crumb.color] ?? FOLDER_COLOR_META.blue;
+                    return (
+                      <div key={crumb.id} className="inline-flex items-center gap-1 min-w-0">
+                        <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIncludeSubfolderProjects(false);
+                            onSelectFolder(crumb.id);
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md transition-colors cursor-pointer max-w-[180px] ${
+                            isLast
+                              ? cMeta.activeClass
+                              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              isLast ? 'bg-white/90 dark:bg-slate-900/80' : cMeta.swatch
+                            }`}
+                          />
+                          <span className="truncate">{crumb.name}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+
+                  {folders.length > 0 && selectedFolderId === 'ALL' && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectFolder('UNFILED')}
+                      className="ml-1 inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700 cursor-pointer whitespace-nowrap"
+                    >
+                      <span>Unfiled</span>
+                      <span className="font-mono tabular-nums text-[11px] text-slate-400">
+                        {unfiledCount}
+                      </span>
+                    </button>
+                  )}
+                </nav>
+
+                <div className="flex items-center gap-3 shrink-0">
+                  {activeFolderIdOrNull && nestedOnlyProjectCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setIncludeSubfolderProjects((prev) => !prev)}
+                      className={`text-xs font-medium px-2.5 py-1 rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                        includeSubfolderProjects
+                          ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                       }`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => onSelectFolder(folder.id)}
-                        className="inline-flex items-center gap-2 pl-3 pr-2 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap"
-                      >
-                        <span
-                          className={`w-2 h-2 rounded-full shrink-0 ${
-                            isSelected ? 'bg-white/90 dark:bg-slate-900/80' : cMeta.swatch
-                          }`}
-                        />
-                        <span>{folder.name}</span>
-                        <span className="font-mono tabular-nums text-[11px] opacity-80">{count}</span>
-                      </button>
-
-                      {isConfirmingFolderDelete ? (
-                        <div className="inline-flex items-center gap-1 pr-1.5 pl-1 border-l border-current/20">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onDeleteFolder(folder.id);
-                              setConfirmDeleteFolderId(null);
-                            }}
-                            className="px-1.5 py-0.5 rounded text-[11px] font-semibold bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
-                          >
-                            Delete
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteFolderId(null)}
-                            className="px-1 py-0.5 rounded text-[11px] opacity-80 hover:opacity-100 cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="inline-flex items-center gap-0.5 pr-1.5">
-                          <button
-                            type="button"
-                            aria-label={`Rename folder ${folder.name}`}
-                            title={`Rename ${folder.name}`}
-                            onClick={() => {
-                              setEditingFolder(folder);
-                              setIsFolderModalOpen(true);
-                            }}
-                            className="p-1 rounded opacity-60 hover:opacity-100 transition-opacity cursor-pointer"
-                          >
-                            <Pencil className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Delete folder ${folder.name}`}
-                            title={`Delete ${folder.name} (projects remain in Unfiled)`}
-                            onClick={() => setConfirmDeleteFolderId(folder.id)}
-                            className="p-1 rounded opacity-60 hover:opacity-100 transition-opacity cursor-pointer"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                      {includeSubfolderProjects
+                        ? 'Showing nested projects'
+                        : `+ Show ${nestedOnlyProjectCount} in subfolders`}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => openNewFolderModal(activeFolderIdOrNull)}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer whitespace-nowrap"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5" />
+                    <span>{activeFolderIdOrNull ? 'New Subfolder' : 'Add Folder'}</span>
+                  </button>
+                </div>
               </div>
+
+              {/* Direct Subfolders Grid */}
+              {directSubfolders.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  {directSubfolders.map((folder) => {
+                    const cMeta = FOLDER_COLOR_META[folder.color] ?? FOLDER_COLOR_META.blue;
+                    const totalProjectsInTree = recursiveCountsByFolder[folder.id] ?? 0;
+                    const subCount = getDirectSubfolderCount(folders, folder.id);
+                    const isConfirmingFolderDelete = confirmDeleteFolderId === folder.id;
+
+                    return (
+                      <div
+                        key={folder.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (!isConfirmingFolderDelete) {
+                            setIncludeSubfolderProjects(false);
+                            onSelectFolder(folder.id);
+                          }
+                        }}
+                        className="group flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <span className={`p-1.5 rounded-lg shrink-0 ${cMeta.badgeClass}`}>
+                            <FolderOpen className="w-4 h-4" />
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                              {folder.name}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
+                              {totalProjectsInTree} {totalProjectsInTree === 1 ? 'item' : 'items'}
+                              {subCount > 0
+                                ? ` · ${subCount} ${subCount === 1 ? 'folder' : 'folders'}`
+                                : ''}
+                            </p>
+                          </div>
+                        </div>
+
+                        {isConfirmingFolderDelete ? (
+                          <div
+                            className="inline-flex items-center gap-1 shrink-0"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDeleteFolder(folder.id);
+                                setConfirmDeleteFolderId(null);
+                              }}
+                              className="px-1.5 py-0.5 rounded text-[11px] font-semibold bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
+                            >
+                              Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteFolderId(null)}
+                              className="px-1 py-0.5 rounded text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <div
+                            className="inline-flex items-center gap-0.5 shrink-0 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              aria-label={`Add subfolder inside ${folder.name}`}
+                              title="New subfolder"
+                              onClick={() => openNewFolderModal(folder.id)}
+                              className="p-1 rounded text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              <FolderPlus className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Edit or move folder ${folder.name}`}
+                              title="Edit / Move folder"
+                              onClick={() => {
+                                setEditingFolder(folder);
+                                setDefaultParentIdForModal(folder.parentId ?? null);
+                                setIsFolderModalOpen(true);
+                              }}
+                              className="p-1 rounded text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Delete folder ${folder.name}`}
+                              title="Delete folder (keeps contents)"
+                              onClick={() => setConfirmDeleteFolderId(folder.id)}
+                              className="p-1 rounded text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Subtle Hint when no folders exist yet */}
+              {folders.length === 0 && (
+                <p className="text-xs text-slate-400 dark:text-slate-500">
+                  Organize projects like Google Drive — create folders and nested subfolders anytime.
+                </p>
+              )}
             </section>
 
             {/* Workspace Overview & Category Filter Tabs */}
@@ -1403,7 +1592,7 @@ export function HomeDashboard({
                                       <span>Unfiled (No folder)</span>
                                       {!project.folderId && <Check className="w-3 h-3" />}
                                     </button>
-                                    {folders.map((folder) => {
+                                    {flattenedFolders.map(({ folder, depth }) => {
                                       const fMeta =
                                         FOLDER_COLOR_META[folder.color] ?? FOLDER_COLOR_META.blue;
                                       const isInFolder = project.folderId === folder.id;
@@ -1415,13 +1604,19 @@ export function HomeDashboard({
                                             onMoveProjectToFolder(project.id, folder.id);
                                             setOpenMenuId(null);
                                           }}
-                                          className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-xs transition-colors cursor-pointer text-left ${
+                                          style={{ paddingLeft: `${8 + depth * 12}px` }}
+                                          className={`w-full flex items-center justify-between gap-2 pr-2 py-1.5 rounded text-xs transition-colors cursor-pointer text-left ${
                                             isInFolder
                                               ? 'bg-slate-100 dark:bg-slate-800 font-medium text-slate-900 dark:text-slate-100'
                                               : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/60'
                                           }`}
                                         >
-                                          <span className="inline-flex items-center gap-2 min-w-0">
+                                          <span className="inline-flex items-center gap-1.5 min-w-0">
+                                            {depth > 0 && (
+                                              <span className="text-slate-400 text-[10px] shrink-0">
+                                                └
+                                              </span>
+                                            )}
                                             <span
                                               className={`w-2 h-2 rounded-full shrink-0 ${fMeta.swatch}`}
                                             />
@@ -1513,11 +1708,16 @@ export function HomeDashboard({
                           {assignedFolder && assignedFolderMeta && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 truncate max-w-[140px]">
+                              <span
+                                title={getFolderPathLabel(folders, assignedFolder.id)}
+                                className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 truncate max-w-[180px]"
+                              >
                                 <span
                                   className={`w-1.5 h-1.5 rounded-full shrink-0 ${assignedFolderMeta.swatch}`}
                                 />
-                                <span className="truncate">{assignedFolder.name}</span>
+                                <span className="truncate">
+                                  {getFolderPathLabel(folders, assignedFolder.id)}
+                                </span>
                               </span>
                             </>
                           )}
@@ -1597,15 +1797,19 @@ export function HomeDashboard({
 
       {isFolderModalOpen && (
         <FolderModal
+          folders={folders}
           initialFolder={editingFolder}
+          defaultParentId={defaultParentIdForModal}
           onClose={() => {
             setIsFolderModalOpen(false);
             setEditingFolder(null);
+            setDefaultParentIdForModal(null);
           }}
-          onSave={(name, color, existingId) => {
-            onSaveFolder(name, color, existingId);
+          onSave={(name, color, parentId, existingId) => {
+            onSaveFolder(name, color, parentId, existingId);
             setIsFolderModalOpen(false);
             setEditingFolder(null);
+            setDefaultParentIdForModal(null);
           }}
         />
       )}

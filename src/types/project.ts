@@ -12,7 +12,16 @@ export interface ProjectFolder {
   id: string;
   name: string;
   color: FolderColor;
+  parentId?: string | null;
   createdAt: string;
+}
+
+export interface ProjectFileMeta {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  uploadedAt: string;
 }
 
 export interface Subtask {
@@ -211,6 +220,7 @@ export interface Project {
   tasks: ProjectTask[];
   notesContent?: string;
   links?: ProjectLink[];
+  files?: ProjectFileMeta[];
   createdAt: string;
   updatedAt: string;
   lastRisks?: PreMortemRisk[];

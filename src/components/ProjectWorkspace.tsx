@@ -33,6 +33,7 @@ import {
   runPreMortemCheck,
 } from '../services/geminiClient';
 import { exportProjectsToIcs } from '../utils/dateAndExport';
+import { flattenFolderTree } from '../utils/folderTree';
 import type {
   BudgetItem,
   CoachSession,
@@ -57,6 +58,7 @@ import { BudgetPanel } from './BudgetPanel';
 import { CategoryIcon } from './CategoryIcon';
 import { CoachView } from './CoachView';
 import { PresetDetailsFields } from './PresetDetailsFields';
+import { ProjectFilesPanel } from './ProjectFilesPanel';
 import { ProjectNotesLinksPanel } from './ProjectNotesLinksPanel';
 import { ProjectSummaryModal } from './ProjectSummaryModal';
 import { SidekickDrawer } from './SidekickDrawer';
@@ -80,7 +82,7 @@ interface ProjectWorkspaceProps {
   onCreateCoachSession: (session: CoachSession) => void;
   onUpdateCoachSession: (updated: CoachSession) => void;
   onDeleteCoachSession: (sessionId: string) => void;
-  onCreateProjectFromCoach: (session: CoachSession) => void;
+  onCreateProjectFromCoach: (session: CoachSession, targetCategory?: ProjectCategory) => void;
   onAddCoachStepsToProject: (
     projectId: string,
     steps: CoachStep[],
@@ -457,8 +459,9 @@ export function ProjectWorkspace({
                   className="bg-transparent focus:outline-none cursor-pointer"
                 >
                   <option value="">Unfiled</option>
-                  {folders.map((folder) => (
+                  {flattenFolderTree(folders).map(({ folder, depth }) => (
                     <option key={folder.id} value={folder.id}>
+                      {depth > 0 ? `${'  '.repeat(depth)}└ ` : ''}
                       {folder.name}
                     </option>
                   ))}
@@ -665,6 +668,13 @@ export function ProjectWorkspace({
           links={project.links ?? []}
           onChangeNotes={handleNotesChange}
           onChangeLinks={handleLinksChange}
+        />
+
+        {/* Project File Attachments (Upload / Preview / Download via IndexedDB) */}
+        <ProjectFilesPanel
+          projectId={project.id}
+          files={project.files ?? []}
+          onChangeFiles={(files) => patchProject({ files })}
         />
 
         {/* Optional Budget Tracker Panel */}

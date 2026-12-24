@@ -21,9 +21,15 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { CATEGORY_META } from '../constants/categories';
+import { CATEGORIES, CATEGORY_META } from '../constants/categories';
 import { askCoachFollowUp } from '../services/geminiClient';
-import type { CoachSession, CoachSource, CoachStep, Project } from '../types/project';
+import type {
+  CoachSession,
+  CoachSource,
+  CoachStep,
+  Project,
+  ProjectCategory,
+} from '../types/project';
 import { addDaysIso, sanitizeExternalUrl, toLocalDateIso } from '../utils/dateAndExport';
 import { CategoryIcon } from './CategoryIcon';
 
@@ -34,7 +40,7 @@ interface CoachWalkthroughProps {
   onBack: () => void;
   onUpdateSession: (updated: CoachSession) => void;
   onDeleteSession: (sessionId: string) => void;
-  onCreateProjectFromSession: (session: CoachSession) => void;
+  onCreateProjectFromSession: (session: CoachSession, targetCategory?: ProjectCategory) => void;
   onAddStepsToProject: (
     projectId: string,
     steps: CoachStep[],
@@ -76,6 +82,7 @@ export function CoachWalkthrough({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [playbookSaved, setPlaybookSaved] = useState(false);
   const [addedNotice, setAddedNotice] = useState<string | null>(null);
+  const [createAsCategory, setCreateAsCategory] = useState<ProjectCategory>(session.category);
 
   const meta = CATEGORY_META[session.category];
   const safeIndex = Math.min(
@@ -346,14 +353,28 @@ export function CoachWalkthrough({
             )}
 
             {!embeddedProject && (
-              <button
-                type="button"
-                onClick={() => onCreateProjectFromSession(session)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 transition-colors cursor-pointer"
-              >
-                <FolderPlus className="w-3.5 h-3.5" />
-                <span>Create New Project</span>
-              </button>
+              <div className="inline-flex items-stretch rounded-lg overflow-hidden border border-slate-900 dark:border-slate-100">
+                <select
+                  aria-label="Create Coach plan as category"
+                  value={createAsCategory}
+                  onChange={(e) => setCreateAsCategory(e.target.value as ProjectCategory)}
+                  className="px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-r border-slate-200 dark:border-slate-700 focus:outline-none cursor-pointer"
+                >
+                  {CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      As {cat}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => onCreateProjectFromSession(session, createAsCategory)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  <span>Create {createAsCategory}</span>
+                </button>
+              </div>
             )}
           </div>
         </div>

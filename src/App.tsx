@@ -72,6 +72,7 @@ function normalizeProjects(items: Project[]): Project[] {
       folderId: typeof p.folderId === 'string' ? p.folderId : null,
       notesContent: typeof p.notesContent === 'string' ? p.notesContent : '',
       links: Array.isArray(p.links) ? p.links : [],
+      files: Array.isArray(p.files) ? p.files : [],
       presetDetails,
       budget: budget
         ? {
@@ -102,6 +103,7 @@ function normalizeFolders(items: ProjectFolder[]): ProjectFolder[] {
       id: f.id,
       name: f.name.trim() || 'Untitled Folder',
       color: VALID_FOLDER_COLORS.has(f.color) ? f.color : 'blue',
+      parentId: typeof f.parentId === 'string' && f.parentId.trim() ? f.parentId : null,
       createdAt: f.createdAt || new Date().toISOString(),
     }));
 }
@@ -547,10 +549,20 @@ export default function App() {
     showToast(`Added "${title}" to ${projectTitle}.`);
   };
 
-  const handleSaveFolder = (name: string, color: FolderColor, existingId?: string) => {
+  const handleSaveFolder = (
+    name: string,
+    color: FolderColor,
+    parentId: string | null,
+    existingId?: string,
+  ) => {
+    const safeParentId =
+      parentId && parentId !== existingId && folders.some((f) => f.id === parentId)
+        ? parentId
+        : null;
+
     if (existingId) {
       setFolders((prev) =>
-        prev.map((f) => (f.id === existingId ? { ...f, name, color } : f)),
+        prev.map((f) => (f.id === existingId ? { ...f, name, color, parentId: safeParentId } : f)),
       );
       return;
     }
@@ -559,19 +571,33 @@ export default function App() {
       id: `folder-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name,
       color,
+      parentId: safeParentId,
       createdAt: new Date().toISOString(),
     };
     setFolders((prev) => [...prev, created]);
   };
 
   const handleDeleteFolder = (folderId: string) => {
-    setFolders((prev) => prev.filter((f) => f.id !== folderId));
+    const targetFolder = folders.find((f) => f.id === folderId);
+    const promotedParentId = targetFolder?.parentId ?? null;
+
+    // Promote direct child folders and direct projects to parent folder (zero data loss)
+    setFolders((prev) =>
+      prev
+        .filter((f) => f.id !== folderId)
+        .map((f) => (f.parentId === folderId ? { ...f, parentId: promotedParentId } : f)),
+    );
     setProjects((prev) =>
-      prev.map((p) => (p.folderId === folderId ? { ...p, folderId: null } : p)),
+      prev.map((p) => (p.folderId === folderId ? { ...p, folderId: promotedParentId } : p)),
     );
     if (selectedFolderId === folderId) {
-      setSelectedFolderId('ALL');
+      setSelectedFolderId(promotedParentId ?? 'ALL');
     }
+    showToast(
+      promotedParentId
+        ? 'Folder deleted. Contents moved up to parent folder.'
+        : 'Folder deleted. Contents moved to All Projects.',
+    );
   };
 
   const handleMoveProjectToFolder = (projectId: string, folderId: string | null) => {
@@ -654,7 +680,11 @@ export default function App() {
     return result;
   };
 
-  const handleCreateProjectFromCoach = (session: CoachSession) => {
+  const handleCreateProjectFromCoach = (
+    session: CoachSession,
+    targetCategory?: ProjectCategory,
+  ) => {
+    const category = targetCategory ?? session.category;
     const nowIso = new Date().toISOString();
     const todayIso = toLocalDateIso(new Date());
     const defaultFolder =
@@ -673,11 +703,13 @@ export default function App() {
     const newProject: Project = {
       id: `proj-coach-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       title: session.goal.slice(0, 80),
-      category: session.category,
+      category,
       status: 'Planning',
       folderId: defaultFolder,
-      presetDetails: createDefaultPresetDetails(session.category),
+      presetDetails: createDefaultPresetDetails(category),
       budget: createDefaultBudget(false, 0),
+      supplies: createDefaultSupplies(false),
+      files: [],
       tasks: session.steps.map((s, idx) => coachStepToTask(s, idx, todayIso)),
       notesContent: notesParts.join('\n'),
       links: coachSourcesToLinks(session.sources),
@@ -689,7 +721,7 @@ export default function App() {
     setActiveCoachSessionId(null);
     setDashboardView('projects');
     setActiveProjectId(newProject.id);
-    showToast(`Created project "${newProject.title}" from Coach plan.`);
+    showToast(`Created ${category.toLowerCase()} "${newProject.title}" from Coach plan.`);
   };
 
   const handleAddCoachStepsToProject = (
