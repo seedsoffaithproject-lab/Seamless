@@ -1,0 +1,240 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Global Primitives ----------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalId(id) {
+      return id == null || isValidId(id);
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function userEmail() {
+      return request.auth.token.email is string ? request.auth.token.email.lower() : '';
+    }
+
+    function isValidEmailList(listVal) {
+      return listVal is list
+        && listVal.size() <= 50
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() >= 3 && listVal[0].size() <= 254));
+    }
+
+    function isValidFolderSharingMap(s) {
+      return s is map
+        && s.keys().hasAll(['mode', 'autoShareChildren', 'members'])
+        && s.keys().hasOnly(['mode', 'autoShareChildren', 'members'])
+        && s.mode in ['private', 'team']
+        && s.autoShareChildren is bool
+        && s.members is list
+        && s.members.size() <= 50;
+    }
+
+    function isValidProjectSharingMap(s) {
+      return s == null || (
+        s is map
+        && s.keys().hasAll(['mode', 'members'])
+        && s.keys().hasOnly(['mode', 'members'])
+        && s.mode in ['private', 'team', 'inherit']
+        && s.members is list
+        && s.members.size() <= 50
+      );
+    }
+
+    // ---------- Validation Blueprints (create + update safe; no existing()/diff()) ----------
+    function isValidUserConfig(data) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'teamMembers', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'displayName', 'teamMembers', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.teamMembers is list && data.teamMembers.size() <= 50
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFolder(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'ownerName', 'name', 'color', 'parentId',
+          'sharing', 'viewerEmails', 'editorEmails', 'sharedEmails',
+          'createdAtClient', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'ownerName', 'name', 'color', 'parentId',
+          'sharing', 'viewerEmails', 'editorEmails', 'sharedEmails',
+          'createdAtClient', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.ownerName is string && data.ownerName.size() <= 120
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.color in ['slate', 'blue', 'purple', 'rose', 'emerald', 'amber']
+        && isValidOptionalId(data.parentId)
+        && isValidFolderSharingMap(data.sharing)
+        && isValidEmailList(data.viewerEmails)
+        && isValidEmailList(data.editorEmails)
+        && isValidEmailList(data.sharedEmails)
+        && data.createdAtClient is string && data.createdAtClient.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'ownerName', 'title', 'category', 'status', 'folderId',
+          'presetDetails', 'budget', 'supplies', 'tasks', 'notesContent', 'links', 'files',
+          'lastRisks', 'sharing', 'viewerEmails', 'editorEmails', 'sharedEmails',
+          'createdAtClient', 'updatedAtClient', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'ownerName', 'title', 'category', 'status', 'folderId',
+          'presetDetails', 'budget', 'supplies', 'tasks', 'notesContent', 'links', 'files',
+          'lastRisks', 'sharing', 'viewerEmails', 'editorEmails', 'sharedEmails',
+          'createdAtClient', 'updatedAtClient', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.ownerName is string && data.ownerName.size() <= 120
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.category in ['Event', 'Creative', 'Project', 'Task', 'Other']
+        && data.status in ['Planning', 'In Progress', 'On Hold', 'Completed']
+        && isValidOptionalId(data.folderId)
+        && data.presetDetails is map
+        && data.budget is map
+        && data.supplies is map
+        && data.tasks is list && data.tasks.size() <= 500
+        && data.notesContent is string && data.notesContent.size() <= 100000
+        && data.links is list && data.links.size() <= 100
+        && data.files is list && data.files.size() <= 100
+        && data.lastRisks is list && data.lastRisks.size() <= 50
+        && isValidProjectSharingMap(data.sharing)
+        && isValidEmailList(data.viewerEmails)
+        && isValidEmailList(data.editorEmails)
+        && isValidEmailList(data.sharedEmails)
+        && data.createdAtClient is string && data.createdAtClient.size() <= 40
+        && data.updatedAtClient is string && data.updatedAtClient.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---------- /users/{userId} (strictly private owner config & team directory) ----------
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserConfig(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserConfig(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'teamMembers', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // ---------- /folders/{folderId} (owner writes; shared members read) ----------
+    match /folders/{folderId} {
+      allow get: if isVerified()
+        && isValidId(folderId)
+        && (existing().ownerId == request.auth.uid || userEmail() in existing().sharedEmails);
+      allow list: if isVerified()
+        && (resource.data.ownerId == request.auth.uid || userEmail() in resource.data.sharedEmails);
+      allow create: if isVerified()
+        && isValidId(folderId)
+        && isValidFolder(incoming())
+        && incoming().id == folderId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(folderId)
+        && isValidFolder(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdAtClient == existing().createdAtClient
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'ownerName', 'name', 'color', 'parentId', 'sharing',
+          'viewerEmails', 'editorEmails', 'sharedEmails', 'updatedAt'
+        ]);
+      allow delete: if isVerified() && isValidId(folderId) && existing().ownerId == request.auth.uid;
+    }
+
+    // ---------- /projects/{projectId} (owner full control; editors content-only; viewers read-only) ----------
+    match /projects/{projectId} {
+      allow get: if isVerified()
+        && isValidId(projectId)
+        && (existing().ownerId == request.auth.uid || userEmail() in existing().sharedEmails);
+      allow list: if isVerified()
+        && (resource.data.ownerId == request.auth.uid || userEmail() in resource.data.sharedEmails);
+      allow create: if isVerified()
+        && isValidId(projectId)
+        && isValidProject(incoming())
+        && incoming().id == projectId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(projectId)
+        && isValidProject(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdAtClient == existing().createdAtClient
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Owner can update content, folder, category, and sharing preferences
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerName', 'title', 'category', 'status', 'folderId',
+              'presetDetails', 'budget', 'supplies', 'tasks', 'notesContent',
+              'links', 'files', 'lastRisks', 'sharing',
+              'viewerEmails', 'editorEmails', 'sharedEmails',
+              'updatedAtClient', 'updatedAt'
+            ])
+          )
+          ||
+          // Tier 2: Shared Editor can update project content only (cannot touch sharing, folder, or ownership)
+          (
+            userEmail() in existing().editorEmails
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'status', 'presetDetails', 'budget', 'supplies',
+              'tasks', 'notesContent', 'links', 'files', 'lastRisks',
+              'updatedAtClient', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && isValidId(projectId) && existing().ownerId == request.auth.uid;
+    }
+  }
+}

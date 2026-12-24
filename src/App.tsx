@@ -1,10 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import { CommandPalette } from './components/CommandPalette';
 import { CreateProjectModal } from './components/CreateProjectModal';
 import { HomeDashboard } from './components/HomeDashboard';
+import { LiveUpdatesModal, type CloudSyncState } from './components/LiveUpdatesModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ProjectWorkspace } from './components/ProjectWorkspace';
 import { UndoToast } from './components/UndoToast';
+import {
+  deleteCloudFolder,
+  deleteCloudProject,
+  saveCloudUserConfig,
+  subscribeToCloudWorkspace,
+  uploadLocalWorkspaceToCloud,
+  upsertCloudFolder,
+  upsertCloudProject,
+} from './services/cloudSync';
+import {
+  auth,
+  signInWithGoogle,
+  signOutFirebase,
+  testFirestoreConnection,
+} from './services/firebaseClient';
 import {
   FOLDER_COLORS,
   convertProjectCategory,
@@ -17,6 +34,11 @@ import {
 } from './constants/categories';
 import { SAMPLE_PROJECTS } from './data/sampleProjects';
 import { addDaysIso, sanitizeExternalUrl, toLocalDateIso } from './utils/dateAndExport';
+import {
+  normalizeFolderSharing,
+  normalizeProjectSharing,
+  normalizeTeamMembers,
+} from './utils/sharing';
 import type {
   CoachSession,
   CoachSource,
@@ -24,14 +46,18 @@ import type {
   DashboardView,
   EventPresetDetails,
   FolderColor,
+  FolderSharingSettings,
   OfflinePlaybook,
   Project,
   ProjectCategory,
   ProjectFolder,
   ProjectLink,
+  ProjectSharingSettings,
   ProjectTask,
   ProjectTemplate,
+  ShareRole,
   TaskPriority,
+  TeamMember,
   TrashEntry,
   WhiteboardBoard,
 } from './types/project';
@@ -43,6 +69,8 @@ const TRASH_STORAGE_KEY = 'seamless_trash_v1';
 const COACH_SESSIONS_STORAGE_KEY = 'seamless_coach_sessions_v1';
 const CUSTOM_PLAYBOOKS_STORAGE_KEY = 'seamless_custom_playbooks_v1';
 const BOARDS_STORAGE_KEY = 'seamless_boards_v1';
+const TEAM_STORAGE_KEY = 'seamless_team_members_v1';
+const CLOUD_SYNC_ENABLED_KEY = 'seamless_cloud_sync_enabled_v1';
 const THEME_STORAGE_KEY = 'nexusplan_theme_v1';
 
 const VALID_FOLDER_COLORS = new Set<FolderColor>(FOLDER_COLORS);
@@ -73,6 +101,7 @@ function normalizeProjects(items: Project[]): Project[] {
       notesContent: typeof p.notesContent === 'string' ? p.notesContent : '',
       links: Array.isArray(p.links) ? p.links : [],
       files: Array.isArray(p.files) ? p.files : [],
+      sharing: normalizeProjectSharing(p.sharing),
       presetDetails,
       budget: budget
         ? {
@@ -104,6 +133,7 @@ function normalizeFolders(items: ProjectFolder[]): ProjectFolder[] {
       name: f.name.trim() || 'Untitled Folder',
       color: VALID_FOLDER_COLORS.has(f.color) ? f.color : 'blue',
       parentId: typeof f.parentId === 'string' && f.parentId.trim() ? f.parentId : null,
+      sharing: normalizeFolderSharing(f.sharing),
       createdAt: f.createdAt || new Date().toISOString(),
     }));
 }
@@ -175,6 +205,9 @@ export default function App() {
   const [customPlaybooks, setCustomPlaybooks] = useState<OfflinePlaybook[]>(() =>
     loadJsonArray<OfflinePlaybook>(CUSTOM_PLAYBOOKS_STORAGE_KEY),
   );
+  const [teamMembers, setTeamMembers] = useState<TeamMember[]>(() =>
+    normalizeTeamMembers(loadJsonArray<TeamMember>(TEAM_STORAGE_KEY)),
+  );
   const [activeCoachSessionId, setActiveCoachSessionId] = useState<string | null>(null);
   const [boards, setBoards] = useState<WhiteboardBoard[]>(() => {
     const stored = loadJsonArray<WhiteboardBoard>(BOARDS_STORAGE_KEY);
@@ -239,6 +272,121 @@ export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(loadInitialTheme);
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  // Opt-in Firebase Live Updates state (OFF by default — strictly local-only until user turns on)
+  const [cloudEnabled, setCloudEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(CLOUD_SYNC_ENABLED_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<CloudSyncState['status']>('off');
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [cloudLastSyncedAt, setCloudLastSyncedAt] = useState<string | null>(null);
+  const [cloudCounts, setCloudCounts] = useState({
+    ownedProjectCount: 0,
+    sharedProjectCount: 0,
+    ownedFolderCount: 0,
+    sharedFolderCount: 0,
+  });
+  const [isLiveUpdatesOpen, setIsLiveUpdatesOpen] = useState(false);
+  const [isUploadingCloud, setIsUploadingCloud] = useState(false);
+  const [cloudUploadMessage, setCloudUploadMessage] = useState<string | null>(null);
+
+  // Refs for loop-free debounced cloud sync
+  const projectsRef = useRef(projects);
+  const foldersRef = useRef(folders);
+  const teamMembersRef = useRef(teamMembers);
+  const cloudUserRef = useRef<User | null>(cloudUser);
+  const cloudEnabledRef = useRef(cloudEnabled);
+  const pendingProjectIdsRef = useRef<Set<string>>(new Set());
+  const pendingFolderIdsRef = useRef<Set<string>>(new Set());
+  const teamDirtyRef = useRef(false);
+  const flushTimerRef = useRef<number | null>(null);
+  const lastCloudProjectIdsRef = useRef<Set<string>>(new Set());
+  const lastCloudFolderIdsRef = useRef<Set<string>>(new Set());
+
+  projectsRef.current = projects;
+  foldersRef.current = folders;
+  teamMembersRef.current = teamMembers;
+  cloudUserRef.current = cloudUser;
+  cloudEnabledRef.current = cloudEnabled;
+
+  const scheduleCloudFlush = () => {
+    if (!cloudEnabledRef.current || !cloudUserRef.current) return;
+    if (flushTimerRef.current) {
+      window.clearTimeout(flushTimerRef.current);
+    }
+    flushTimerRef.current = window.setTimeout(async () => {
+      flushTimerRef.current = null;
+      const user = cloudUserRef.current;
+      if (!cloudEnabledRef.current || !user) return;
+
+      const projectIds = Array.from(pendingProjectIdsRef.current);
+      const folderIds = Array.from(pendingFolderIdsRef.current);
+      const shouldSyncTeam = teamDirtyRef.current;
+      pendingProjectIdsRef.current.clear();
+      pendingFolderIdsRef.current.clear();
+      teamDirtyRef.current = false;
+
+      if (projectIds.length === 0 && folderIds.length === 0 && !shouldSyncTeam) return;
+
+      setCloudStatus('syncing');
+      const ownerName = user.displayName || user.email || 'Owner';
+      try {
+        if (shouldSyncTeam) {
+          await saveCloudUserConfig(user.uid, ownerName, teamMembersRef.current);
+        }
+        const currFolders = foldersRef.current;
+        for (const fid of folderIds) {
+          const folder = currFolders.find((f) => f.id === fid);
+          if (folder) {
+            await upsertCloudFolder(user.uid, ownerName, folder, currFolders);
+          }
+        }
+        const currProjects = projectsRef.current;
+        for (const pid of projectIds) {
+          const project = currProjects.find((p) => p.id === pid);
+          if (project && project.cloudRole !== 'viewer') {
+            await upsertCloudProject(user.uid, ownerName, project, currFolders);
+          }
+        }
+        setCloudStatus('live');
+        setCloudError(null);
+        setCloudLastSyncedAt(new Date().toISOString());
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.toLowerCase().includes('quota exceeded')) {
+          setCloudError(
+            'Daily Firebase free-tier quota was reached. Changes stay saved locally and will sync after midnight Pacific.',
+          );
+        } else {
+          setCloudError('Could not save latest changes to Firebase. Your local copy is still safe.');
+        }
+        setCloudStatus('error');
+      }
+    }, 1200);
+  };
+
+  const markProjectDirty = (projectId: string) => {
+    if (!cloudEnabledRef.current || !cloudUserRef.current) return;
+    pendingProjectIdsRef.current.add(projectId);
+    scheduleCloudFlush();
+  };
+
+  const markFolderDirty = (folderId: string) => {
+    if (!cloudEnabledRef.current || !cloudUserRef.current) return;
+    pendingFolderIdsRef.current.add(folderId);
+    scheduleCloudFlush();
+  };
+
+  const markTeamDirty = () => {
+    if (!cloudEnabledRef.current || !cloudUserRef.current) return;
+    teamDirtyRef.current = true;
+    scheduleCloudFlush();
+  };
 
   const showToast = (message: string, onUndo?: () => void) => {
     if (toastTimerRef.current) {
@@ -323,6 +471,14 @@ export default function App() {
   }, [boards]);
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem(TEAM_STORAGE_KEY, JSON.stringify(teamMembers));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [teamMembers]);
+
+  useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') {
       root.classList.add('dark');
@@ -336,6 +492,212 @@ export default function App() {
     }
   }, [theme]);
 
+  // Persist opt-in Live Updates preference
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CLOUD_SYNC_ENABLED_KEY, cloudEnabled ? 'true' : 'false');
+    } catch {
+      // Ignore storage errors
+    }
+  }, [cloudEnabled]);
+
+  // Only connect to Firebase Auth & Firestore when the user explicitly opts IN
+  useEffect(() => {
+    if (!cloudEnabled) {
+      if (flushTimerRef.current) {
+        window.clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+      pendingProjectIdsRef.current.clear();
+      pendingFolderIdsRef.current.clear();
+      teamDirtyRef.current = false;
+      setCloudStatus('off');
+      setCloudError(null);
+      return;
+    }
+
+    let active = true;
+    setCloudStatus('connecting');
+    void testFirestoreConnection().then((res) => {
+      if (active && !res.ok && res.message) {
+        setCloudError(res.message);
+      }
+    });
+
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      if (!active) return;
+      setCloudUser(user);
+      if (!user) {
+        setCloudStatus('signed_out');
+        setCloudCounts({
+          ownedProjectCount: 0,
+          sharedProjectCount: 0,
+          ownedFolderCount: 0,
+          sharedFolderCount: 0,
+        });
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubAuth();
+    };
+  }, [cloudEnabled]);
+
+  // Subscribe to owned + shared Firestore items only while opted-in and authenticated
+  useEffect(() => {
+    if (!cloudEnabled || !cloudUser) return;
+    setCloudStatus('syncing');
+
+    const unsub = subscribeToCloudWorkspace(
+      cloudUser,
+      (payload) => {
+        setCloudCounts({
+          ownedProjectCount: payload.ownedProjectCount,
+          sharedProjectCount: payload.sharedProjectCount,
+          ownedFolderCount: payload.ownedFolderCount,
+          sharedFolderCount: payload.sharedFolderCount,
+        });
+
+        const incomingFolderIds = new Set(payload.folders.map((f) => f.id));
+        const incomingProjectIds = new Set(payload.projects.map((p) => p.id));
+
+        setFolders((prev) => {
+          const nextMap = new Map<string, ProjectFolder>();
+          for (const f of prev) {
+            if (!lastCloudFolderIdsRef.current.has(f.id) && !incomingFolderIds.has(f.id)) {
+              nextMap.set(f.id, f);
+            }
+          }
+          for (const cf of payload.folders) {
+            if (!pendingFolderIdsRef.current.has(cf.id)) {
+              nextMap.set(cf.id, cf);
+            } else {
+              const local = prev.find((f) => f.id === cf.id);
+              nextMap.set(cf.id, local ?? cf);
+            }
+          }
+          return Array.from(nextMap.values());
+        });
+
+        setProjects((prev) => {
+          const nextMap = new Map<string, Project>();
+          for (const p of prev) {
+            if (!lastCloudProjectIdsRef.current.has(p.id) && !incomingProjectIds.has(p.id)) {
+              nextMap.set(p.id, p);
+            }
+          }
+          for (const cp of payload.projects) {
+            if (!pendingProjectIdsRef.current.has(cp.id)) {
+              nextMap.set(cp.id, cp);
+            } else {
+              const local = prev.find((p) => p.id === cp.id);
+              nextMap.set(cp.id, local ?? cp);
+            }
+          }
+          return Array.from(nextMap.values());
+        });
+
+        if (payload.teamMembers && !teamDirtyRef.current) {
+          setTeamMembers(payload.teamMembers);
+        }
+
+        lastCloudFolderIdsRef.current = incomingFolderIds;
+        lastCloudProjectIdsRef.current = incomingProjectIds;
+        setCloudStatus('live');
+        setCloudError(null);
+        setCloudLastSyncedAt(new Date().toISOString());
+      },
+      (friendlyMessage) => {
+        setCloudError(friendlyMessage);
+        setCloudStatus('error');
+      },
+    );
+
+    return () => {
+      unsub();
+      lastCloudFolderIdsRef.current = new Set();
+      lastCloudProjectIdsRef.current = new Set();
+    };
+  }, [cloudEnabled, cloudUser]);
+
+  const handleToggleCloudEnabled = async (nextEnabled: boolean) => {
+    setCloudUploadMessage(null);
+    setCloudError(null);
+    setCloudEnabled(nextEnabled);
+    if (nextEnabled && !auth.currentUser) {
+      setCloudStatus('connecting');
+      try {
+        await signInWithGoogle();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (!msg.includes('popup-closed-by-user') && !msg.includes('cancelled-popup-request')) {
+          setCloudError('Google sign-in could not complete. Please allow popups and try again.');
+        }
+        setCloudStatus('signed_out');
+      }
+    } else if (!nextEnabled) {
+      setCloudStatus('off');
+      showToast('Live Updates turned off. Your items remain saved locally.');
+    }
+  };
+
+  const handleCloudSignIn = async () => {
+    setCloudError(null);
+    setCloudStatus('connecting');
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!msg.includes('popup-closed-by-user') && !msg.includes('cancelled-popup-request')) {
+        setCloudError('Google sign-in could not complete. Please allow popups and try again.');
+      }
+      setCloudStatus('signed_out');
+    }
+  };
+
+  const handleCloudSignOut = async () => {
+    setCloudUploadMessage(null);
+    try {
+      await signOutFirebase();
+      setCloudUser(null);
+      setCloudStatus('signed_out');
+      showToast('Signed out of Firebase. Local copy remains safe in this browser.');
+    } catch {
+      setCloudError('Failed to sign out. Please try again.');
+    }
+  };
+
+  const handleUploadLocalItems = async () => {
+    if (!cloudUser) return;
+    setIsUploadingCloud(true);
+    setCloudUploadMessage(null);
+    setCloudError(null);
+    try {
+      const result = await uploadLocalWorkspaceToCloud(
+        cloudUser,
+        projectsRef.current,
+        foldersRef.current,
+        teamMembersRef.current,
+      );
+      setCloudUploadMessage(
+        `Uploaded ${result.projectsUploaded} project${result.projectsUploaded === 1 ? '' : 's'} and ${result.foldersUploaded} folder${result.foldersUploaded === 1 ? '' : 's'} to Live Updates.`,
+      );
+      setCloudLastSyncedAt(new Date().toISOString());
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.toLowerCase().includes('quota exceeded')) {
+        setCloudError(
+          'Daily Firebase free-tier quota was reached. Try again after midnight Pacific.',
+        );
+      } else {
+        setCloudError('Some items could not be uploaded. Please check your connection and try again.');
+      }
+    } finally {
+      setIsUploadingCloud(false);
+    }
+  };
+
   const activeProject = useMemo(
     () => projects.find((p) => p.id === activeProjectId) ?? null,
     [projects, activeProjectId],
@@ -343,12 +705,14 @@ export default function App() {
 
   const handleCreateProject = (newProject: Project) => {
     setProjects((prev) => [newProject, ...prev]);
+    markProjectDirty(newProject.id);
     setIsCreateModalOpen(false);
     setActiveProjectId(newProject.id);
   };
 
   const handleUpdateProject = (updated: Project) => {
     setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    markProjectDirty(updated.id);
   };
 
   const handleDeleteProject = (projectId: string) => {
@@ -367,6 +731,10 @@ export default function App() {
     setTrash((prev) => [entry, ...prev]);
     if (activeProjectId === projectId) {
       setActiveProjectId(null);
+    }
+    if (cloudEnabledRef.current && cloudUserRef.current && (!target.cloudOwnerId || target.cloudOwnerId === cloudUserRef.current.uid)) {
+      pendingProjectIdsRef.current.delete(projectId);
+      void deleteCloudProject(cloudUserRef.current.uid, projectId).catch(() => {});
     }
 
     showToast(`Moved "${target.title}" to Trash.`, () => {
@@ -400,6 +768,7 @@ export default function App() {
       ),
     );
     setTrash((prev) => [entry, ...prev]);
+    markProjectDirty(projectId);
 
     showToast(`Moved task "${task.title}" to Trash.`, () => {
       handleRestoreTrash(trashId);
@@ -415,6 +784,7 @@ export default function App() {
         setProjects((prev) =>
           prev.some((p) => p.id === entry.project.id) ? prev : [entry.project, ...prev],
         );
+        markProjectDirty(entry.project.id);
       } else {
         setProjects((prev) => {
           const exists = prev.some((p) => p.id === entry.projectId);
@@ -427,6 +797,7 @@ export default function App() {
               : p,
           );
         });
+        markProjectDirty(entry.projectId);
       }
 
       return currentTrash.filter((e) => e.id !== trashId);
@@ -444,15 +815,16 @@ export default function App() {
   };
 
   const handleDuplicateProject = (projectId: string) => {
+    const target = projectsRef.current.find((p) => p.id === projectId);
+    if (!target) return;
+    const copy = duplicateProject(target);
     setProjects((prev) => {
-      const target = prev.find((p) => p.id === projectId);
-      if (!target) return prev;
-      const copy = duplicateProject(target);
       const idx = prev.findIndex((p) => p.id === projectId);
       const next = [...prev];
-      next.splice(idx + 1, 0, copy);
+      next.splice(idx >= 0 ? idx + 1 : 0, 0, copy);
       return next;
     });
+    markProjectDirty(copy.id);
     showToast('Project duplicated.');
   };
 
@@ -460,6 +832,7 @@ export default function App() {
     setProjects((prev) =>
       prev.map((p) => (p.id === projectId ? convertProjectCategory(p, targetCategory) : p)),
     );
+    markProjectDirty(projectId);
   };
 
   const handleSaveAsTemplate = (project: Project) => {
@@ -477,6 +850,7 @@ export default function App() {
       selectedFolderId !== 'ALL' && selectedFolderId !== 'UNFILED' ? selectedFolderId : null;
     const created = createProjectFromTemplate(template, template.name, defaultFolder);
     setProjects((prev) => [created, ...prev]);
+    markProjectDirty(created.id);
     setDashboardView('projects');
     setActiveProjectId(created.id);
     showToast(`Created "${created.title}" from template.`);
@@ -500,6 +874,7 @@ export default function App() {
         };
       }),
     );
+    markProjectDirty(projectId);
   };
 
   const handleRescheduleTaskGlobal = (
@@ -517,6 +892,7 @@ export default function App() {
         };
       }),
     );
+    markProjectDirty(projectId);
     showToast(`Rescheduled task to ${newDueDate}.`);
   };
 
@@ -546,6 +922,7 @@ export default function App() {
           : p,
       ),
     );
+    markProjectDirty(projectId);
     showToast(`Added "${title}" to ${projectTitle}.`);
   };
 
@@ -553,6 +930,7 @@ export default function App() {
     name: string,
     color: FolderColor,
     parentId: string | null,
+    sharing: FolderSharingSettings,
     existingId?: string,
   ) => {
     const safeParentId =
@@ -562,8 +940,17 @@ export default function App() {
 
     if (existingId) {
       setFolders((prev) =>
-        prev.map((f) => (f.id === existingId ? { ...f, name, color, parentId: safeParentId } : f)),
+        prev.map((f) =>
+          f.id === existingId ? { ...f, name, color, parentId: safeParentId, sharing } : f,
+        ),
       );
+      markFolderDirty(existingId);
+      // Cascade updated folder sharing to any owned inheriting projects
+      for (const p of projectsRef.current) {
+        if (p.folderId && (!p.sharing || p.sharing.mode === 'inherit')) {
+          markProjectDirty(p.id);
+        }
+      }
       return;
     }
 
@@ -572,9 +959,100 @@ export default function App() {
       name,
       color,
       parentId: safeParentId,
+      sharing,
       createdAt: new Date().toISOString(),
     };
     setFolders((prev) => [...prev, created]);
+    markFolderDirty(created.id);
+  };
+
+  const handleAddTeamMember = (
+    name: string,
+    email: string,
+    defaultRole: ShareRole,
+  ): TeamMember => {
+    const created: TeamMember = {
+      id: `tm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: name.trim(),
+      email: email.trim(),
+      defaultRole,
+    };
+    setTeamMembers((prev) => [...prev, created]);
+    markTeamDirty();
+    return created;
+  };
+
+  const handleDeleteTeamMember = (memberId: string) => {
+    setTeamMembers((prev) => prev.filter((m) => m.id !== memberId));
+    markTeamDirty();
+    setFolders((prev) =>
+      prev.map((f) =>
+        f.sharing
+          ? {
+              ...f,
+              sharing: {
+                ...f.sharing,
+                members: f.sharing.members.filter((m) => m.id !== memberId),
+              },
+            }
+          : f,
+      ),
+    );
+    setProjects((prev) =>
+      prev.map((p) =>
+        p.sharing
+          ? {
+              ...p,
+              sharing: {
+                ...p.sharing,
+                members: p.sharing.members.filter((m) => m.id !== memberId),
+              },
+            }
+          : p,
+      ),
+    );
+    for (const f of foldersRef.current) {
+      if (f.sharing?.members.some((m) => m.id === memberId)) markFolderDirty(f.id);
+    }
+    for (const p of projectsRef.current) {
+      if (p.sharing?.members.some((m) => m.id === memberId)) markProjectDirty(p.id);
+    }
+  };
+
+  const handleSaveProjectSharing = (projectId: string, sharing: ProjectSharingSettings) => {
+    setProjects((prev) =>
+      prev.map((p) =>
+        p.id === projectId ? { ...p, sharing, updatedAt: new Date().toISOString() } : p,
+      ),
+    );
+    markProjectDirty(projectId);
+    showToast(
+      cloudEnabledRef.current && cloudUserRef.current
+        ? 'Project sharing saved and syncing live.'
+        : 'Project sharing settings saved locally.',
+    );
+  };
+
+  const handleSaveFolderSharing = (folderId: string, sharing: FolderSharingSettings) => {
+    setFolders((prev) =>
+      prev.map((f) => (f.id === folderId ? { ...f, sharing } : f)),
+    );
+    markFolderDirty(folderId);
+    // Keep inheriting project access lists in sync with folder auto-share rules
+    for (const p of projectsRef.current) {
+      if (p.folderId && (!p.sharing || p.sharing.mode === 'inherit')) {
+        markProjectDirty(p.id);
+      }
+    }
+    showToast(
+      sharing.mode === 'team' && sharing.autoShareChildren
+        ? cloudEnabledRef.current && cloudUserRef.current
+          ? 'Folder auto-share updated and syncing live.'
+          : 'Folder auto-share updated for all inheriting items inside.'
+        : cloudEnabledRef.current && cloudUserRef.current
+          ? 'Folder sharing saved and syncing live.'
+          : 'Folder sharing settings saved locally.',
+    );
   };
 
   const handleDeleteFolder = (folderId: string) => {
@@ -593,6 +1071,10 @@ export default function App() {
     if (selectedFolderId === folderId) {
       setSelectedFolderId(promotedParentId ?? 'ALL');
     }
+    if (cloudEnabledRef.current && cloudUserRef.current && (!targetFolder?.cloudOwnerId || targetFolder.cloudOwnerId === cloudUserRef.current.uid)) {
+      pendingFolderIdsRef.current.delete(folderId);
+      void deleteCloudFolder(cloudUserRef.current.uid, folderId).catch(() => {});
+    }
     showToast(
       promotedParentId
         ? 'Folder deleted. Contents moved up to parent folder.'
@@ -608,6 +1090,7 @@ export default function App() {
           : p,
       ),
     );
+    markProjectDirty(projectId);
   };
 
   const handleCreateCoachSession = (session: CoachSession) => {
@@ -718,6 +1201,7 @@ export default function App() {
     };
 
     setProjects((prev) => [newProject, ...prev]);
+    markProjectDirty(newProject.id);
     setActiveCoachSessionId(null);
     setDashboardView('projects');
     setActiveProjectId(newProject.id);
@@ -750,6 +1234,7 @@ export default function App() {
         };
       }),
     );
+    markProjectDirty(projectId);
     showToast(`Added ${steps.length} ${steps.length === 1 ? 'step' : 'steps'} to project.`);
   };
 
@@ -807,6 +1292,7 @@ export default function App() {
     importedCoachSessions?: CoachSession[],
     importedPlaybooks?: OfflinePlaybook[],
     importedBoards?: WhiteboardBoard[],
+    importedTeamMembers?: TeamMember[],
   ) => {
     setProjects(normalizeProjects(importedProjects));
     if (importedFolders) {
@@ -824,6 +1310,9 @@ export default function App() {
     if (importedBoards) {
       setBoards(importedBoards);
       setActiveBoardId(importedBoards[0]?.id ?? null);
+    }
+    if (importedTeamMembers) {
+      setTeamMembers(normalizeTeamMembers(importedTeamMembers));
     }
     setSelectedFolderId('ALL');
     setActiveProjectId(null);
@@ -844,12 +1333,20 @@ export default function App() {
           project={activeProject}
           allProjects={projects}
           folders={folders}
+          teamMembers={teamMembers}
           coachSessions={coachSessions}
           customPlaybooks={customPlaybooks}
           theme={theme}
+          cloudEnabled={cloudEnabled}
+          cloudUserEmail={cloudUser?.email ?? null}
+          onOpenLiveUpdates={() => setIsLiveUpdatesOpen(true)}
           onToggleTheme={toggleTheme}
           onBackHome={() => setActiveProjectId(null)}
           onUpdateProject={handleUpdateProject}
+          onSaveProjectSharing={handleSaveProjectSharing}
+          onSaveFolderSharing={handleSaveFolderSharing}
+          onAddTeamMember={handleAddTeamMember}
+          onDeleteTeamMember={handleDeleteTeamMember}
           onConvertCategory={handleConvertCategory}
           onDeleteTask={handleDeleteTask}
           onSaveAsTemplate={handleSaveAsTemplate}
@@ -866,6 +1363,7 @@ export default function App() {
         <HomeDashboard
           projects={projects}
           folders={folders}
+          teamMembers={teamMembers}
           templates={templates}
           trash={trash}
           coachSessions={coachSessions}
@@ -876,12 +1374,20 @@ export default function App() {
           activeView={dashboardView}
           selectedFolderId={selectedFolderId}
           theme={theme}
+          cloudEnabled={cloudEnabled}
+          cloudUserEmail={cloudUser?.email ?? null}
+          cloudStatus={cloudStatus}
+          onOpenLiveUpdates={() => setIsLiveUpdatesOpen(true)}
           onToggleTheme={toggleTheme}
           onChangeView={setDashboardView}
           onSelectFolder={setSelectedFolderId}
           onSaveFolder={handleSaveFolder}
           onDeleteFolder={handleDeleteFolder}
           onMoveProjectToFolder={handleMoveProjectToFolder}
+          onSaveProjectSharing={handleSaveProjectSharing}
+          onSaveFolderSharing={handleSaveFolderSharing}
+          onAddTeamMember={handleAddTeamMember}
+          onDeleteTeamMember={handleDeleteTeamMember}
           onOpenProject={(id) => setActiveProjectId(id)}
           onOpenCreateModal={() => setIsCreateModalOpen(true)}
           onOpenCommandPalette={(mode = 'commands') => setPaletteState({ open: true, mode })}
@@ -917,9 +1423,12 @@ export default function App() {
       {isCreateModalOpen && (
         <CreateProjectModal
           folders={folders}
+          teamMembers={teamMembers}
           defaultFolderId={selectedFolderId}
           onClose={() => setIsCreateModalOpen(false)}
           onCreate={handleCreateProject}
+          onAddTeamMember={handleAddTeamMember}
+          onDeleteTeamMember={handleDeleteTeamMember}
         />
       )}
 
@@ -940,6 +1449,28 @@ export default function App() {
           onCreateProject={() => setIsCreateModalOpen(true)}
           onToggleTheme={toggleTheme}
           onQuickAddTask={handleQuickAddTask}
+        />
+      )}
+
+      {isLiveUpdatesOpen && (
+        <LiveUpdatesModal
+          cloudState={{
+            enabled: cloudEnabled,
+            user: cloudUser,
+            status: cloudStatus,
+            error: cloudError,
+            lastSyncedAt: cloudLastSyncedAt,
+            ...cloudCounts,
+          }}
+          localProjectCount={projects.length}
+          localFolderCount={folders.length}
+          isUploading={isUploadingCloud}
+          uploadMessage={cloudUploadMessage}
+          onClose={() => setIsLiveUpdatesOpen(false)}
+          onToggleEnabled={handleToggleCloudEnabled}
+          onSignIn={handleCloudSignIn}
+          onSignOut={handleCloudSignOut}
+          onUploadLocalItems={handleUploadLocalItems}
         />
       )}
 

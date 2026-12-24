@@ -1,0 +1,257 @@
+{
+  "entities": {
+    "UserWorkspaceConfig": {
+      "title": "User Workspace Config",
+      "description": "Private per-user preferences and saved teammate directory for sharing.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name shown on shared items owned by this user.",
+          "maxLength": 120
+        },
+        "teamMembers": {
+          "type": "array",
+          "description": "Bounded saved teammate contacts for quick sharing (max 50)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["ownerId", "displayName", "teamMembers", "createdAt", "updatedAt"]
+    },
+    "SharedFolder": {
+      "title": "Shared Folder",
+      "description": "Drive-style nested folder synced to Firestore with owner and explicit team sharing.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "color": {
+          "type": "string",
+          "enum": ["slate", "blue", "purple", "rose", "emerald", "amber"]
+        },
+        "parentId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sharing": {
+          "type": "object",
+          "description": "Folder sharing mode, auto-share toggle, and member list."
+        },
+        "viewerEmails": {
+          "type": "array",
+          "description": "Normalized lowercase emails with read-only access (max 50)."
+        },
+        "editorEmails": {
+          "type": "array",
+          "description": "Normalized lowercase emails with edit access (max 50)."
+        },
+        "sharedEmails": {
+          "type": "array",
+          "description": "Union of viewerEmails and editorEmails for authorized queries (max 50)."
+        },
+        "createdAtClient": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ownerName",
+        "name",
+        "color",
+        "parentId",
+        "sharing",
+        "viewerEmails",
+        "editorEmails",
+        "sharedEmails",
+        "createdAtClient",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedProject": {
+      "title": "Shared Project",
+      "description": "Project, event, creative plan, task, or other item synced with live updates and viewer/editor permissions.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Event", "Creative", "Project", "Task", "Other"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Planning", "In Progress", "On Hold", "Completed"]
+        },
+        "folderId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "presetDetails": {
+          "type": "object"
+        },
+        "budget": {
+          "type": "object"
+        },
+        "supplies": {
+          "type": "object"
+        },
+        "tasks": {
+          "type": "array",
+          "description": "Bounded list of tasks inside the project (max 500)."
+        },
+        "notesContent": {
+          "type": "string",
+          "maxLength": 100000
+        },
+        "links": {
+          "type": "array",
+          "description": "Bounded reference links (max 100)."
+        },
+        "files": {
+          "type": "array",
+          "description": "Bounded file metadata list (max 100; binary blobs stay local)."
+        },
+        "lastRisks": {
+          "type": "array",
+          "description": "Optional pre-mortem risks (max 50)."
+        },
+        "sharing": {
+          "type": "object",
+          "description": "Project sharing preference (private, team, or inherit) and members."
+        },
+        "viewerEmails": {
+          "type": "array",
+          "description": "Normalized lowercase emails with read-only access (max 50)."
+        },
+        "editorEmails": {
+          "type": "array",
+          "description": "Normalized lowercase emails with edit access (max 50)."
+        },
+        "sharedEmails": {
+          "type": "array",
+          "description": "Union of viewerEmails and editorEmails for authorized queries (max 50)."
+        },
+        "createdAtClient": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedAtClient": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ownerName",
+        "title",
+        "category",
+        "status",
+        "folderId",
+        "presetDetails",
+        "budget",
+        "supplies",
+        "tasks",
+        "notesContent",
+        "links",
+        "files",
+        "lastRisks",
+        "sharing",
+        "viewerEmails",
+        "editorEmails",
+        "sharedEmails",
+        "createdAtClient",
+        "updatedAtClient",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserWorkspaceConfig" },
+      "description": "Private owner-only workspace config and saved teammate directory."
+    },
+    "/folders/{folderId}": {
+      "schema": { "$ref": "SharedFolder" },
+      "description": "Synced folders with explicit owner and shared viewer/editor email lists."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "SharedProject" },
+      "description": "Synced projects with live updates and tiered owner/editor/viewer permissions."
+    }
+  }
+}

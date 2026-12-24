@@ -7,6 +7,8 @@ import {
   Check,
   CheckCircle2,
   ChevronRight,
+  Cloud,
+  CloudOff,
   Compass,
   Copy,
   Download,
@@ -14,9 +16,11 @@ import {
   FolderInput,
   FolderOpen,
   FolderPlus,
+  FolderSync,
   LayoutGrid,
   LayoutTemplate,
   Loader2,
+  Lock,
   Moon,
   MoreHorizontal,
   Package,
@@ -31,6 +35,7 @@ import {
   Sun,
   Trash2,
   Upload,
+  Users,
   Wallet,
   X,
 } from 'lucide-react';
@@ -59,6 +64,14 @@ import {
   getFolderSubtreeIds,
   getRecursiveProjectCount,
 } from '../utils/folderTree';
+import {
+  formatSharingBadge,
+  getEffectiveFolderSharing,
+  getEffectiveProjectSharing,
+  normalizeFolderSharing,
+  normalizeProjectSharing,
+  normalizeTeamMembers,
+} from '../utils/sharing';
 import type {
   CoachSession,
   CoachSource,
@@ -66,12 +79,16 @@ import type {
   CrossProjectConflict,
   DashboardView,
   FolderColor,
+  FolderSharingSettings,
   OfflinePlaybook,
   Project,
   ProjectCategory,
   ProjectFolder,
+  ProjectSharingSettings,
   ProjectTemplate,
+  ShareRole,
   TaskRecommendation,
+  TeamMember,
   TrashEntry,
   WhiteboardBoard,
 } from '../types/project';
@@ -82,6 +99,7 @@ import { CoachView } from './CoachView';
 import { ExecutiveSummaryPanel } from './ExecutiveSummaryPanel';
 import { FolderModal } from './FolderModal';
 import { PWAInstallButton } from './PWAInstallButton';
+import { ShareModal, type ShareModalTarget } from './ShareModal';
 import { TemplatesView } from './TemplatesView';
 import { TodayQueueView } from './TodayQueueView';
 import { TrashBinView } from './TrashBinView';
@@ -89,6 +107,7 @@ import { TrashBinView } from './TrashBinView';
 interface HomeDashboardProps {
   projects: Project[];
   folders: ProjectFolder[];
+  teamMembers: TeamMember[];
   templates: ProjectTemplate[];
   trash: TrashEntry[];
   coachSessions: CoachSession[];
@@ -99,6 +118,10 @@ interface HomeDashboardProps {
   activeView: DashboardView;
   selectedFolderId: string;
   theme: 'light' | 'dark';
+  cloudEnabled?: boolean;
+  cloudUserEmail?: string | null;
+  cloudStatus?: 'off' | 'connecting' | 'signed_out' | 'syncing' | 'live' | 'error';
+  onOpenLiveUpdates?: () => void;
   onToggleTheme: () => void;
   onChangeView: (view: DashboardView) => void;
   onSelectFolder: (folderId: string) => void;
@@ -106,10 +129,15 @@ interface HomeDashboardProps {
     name: string,
     color: FolderColor,
     parentId: string | null,
+    sharing: FolderSharingSettings,
     existingId?: string,
   ) => void;
   onDeleteFolder: (folderId: string) => void;
   onMoveProjectToFolder: (projectId: string, folderId: string | null) => void;
+  onSaveProjectSharing: (projectId: string, sharing: ProjectSharingSettings) => void;
+  onSaveFolderSharing: (folderId: string, sharing: FolderSharingSettings) => void;
+  onAddTeamMember: (name: string, email: string, defaultRole: ShareRole) => TeamMember;
+  onDeleteTeamMember: (memberId: string) => void;
   onOpenProject: (projectId: string) => void;
   onOpenCreateModal: () => void;
   onOpenCommandPalette: (mode?: 'commands' | 'quick_task') => void;
@@ -149,6 +177,7 @@ interface HomeDashboardProps {
     importedCoachSessions?: CoachSession[],
     importedPlaybooks?: OfflinePlaybook[],
     importedBoards?: WhiteboardBoard[],
+    importedTeamMembers?: TeamMember[],
   ) => void;
   onRestoreSamples: () => void;
 }
@@ -170,6 +199,7 @@ const VALID_FOLDER_COLORS = new Set<FolderColor>(FOLDER_COLORS);
 export function HomeDashboard({
   projects,
   folders,
+  teamMembers,
   templates,
   trash,
   coachSessions,
@@ -180,12 +210,20 @@ export function HomeDashboard({
   activeView,
   selectedFolderId,
   theme,
+  cloudEnabled = false,
+  cloudUserEmail = null,
+  cloudStatus = 'off',
+  onOpenLiveUpdates,
   onToggleTheme,
   onChangeView,
   onSelectFolder,
   onSaveFolder,
   onDeleteFolder,
   onMoveProjectToFolder,
+  onSaveProjectSharing,
+  onSaveFolderSharing,
+  onAddTeamMember,
+  onDeleteTeamMember,
   onOpenProject,
   onOpenCreateModal,
   onOpenCommandPalette,
@@ -227,6 +265,7 @@ export function HomeDashboard({
   const [defaultParentIdForModal, setDefaultParentIdForModal] = useState<string | null>(null);
   const [confirmDeleteFolderId, setConfirmDeleteFolderId] = useState<string | null>(null);
   const [includeSubfolderProjects, setIncludeSubfolderProjects] = useState(false);
+  const [shareTarget, setShareTarget] = useState<ShareModalTarget | null>(null);
 
   // Executive Summary open/collapsed state persisted in localStorage (collapsed by default)
   const [isExecSummaryOpen, setIsExecSummaryOpen] = useState<boolean>(() => {
@@ -506,8 +545,9 @@ export function HomeDashboard({
     try {
       const payload = {
         app: 'seamless',
-        version: 5,
+        version: 6,
         exportedAt: new Date().toISOString(),
+        teamMembers,
         folders,
         templates,
         coachSessions,
@@ -564,7 +604,13 @@ export function HomeDashboard({
       let importedCoachSessions: CoachSession[] | undefined;
       let importedPlaybooks: OfflinePlaybook[] | undefined;
       let importedBoards: WhiteboardBoard[] | undefined;
+      let importedTeamMembers: TeamMember[] | undefined;
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        if ('teamMembers' in parsed && Array.isArray((parsed as { teamMembers: unknown }).teamMembers)) {
+          importedTeamMembers = normalizeTeamMembers(
+            (parsed as { teamMembers: unknown[] }).teamMembers,
+          );
+        }
         if ('folders' in parsed && Array.isArray((parsed as { folders: unknown }).folders)) {
           importedFolders = (parsed as { folders: unknown[] }).folders
             .filter((f): f is ProjectFolder => {
@@ -577,6 +623,7 @@ export function HomeDashboard({
               name: f.name.trim() || 'Untitled Folder',
               color: VALID_FOLDER_COLORS.has(f.color) ? f.color : 'blue',
               parentId: typeof f.parentId === 'string' && f.parentId.trim() ? f.parentId : null,
+              sharing: normalizeFolderSharing(f.sharing),
               createdAt: f.createdAt || new Date().toISOString(),
             }));
         }
@@ -625,6 +672,7 @@ export function HomeDashboard({
           notesContent: typeof p.notesContent === 'string' ? p.notesContent : '',
           links: Array.isArray(p.links) ? p.links : [],
           files: Array.isArray(p.files) ? p.files : [],
+          sharing: normalizeProjectSharing(p.sharing),
           supplies: p.supplies
             ? {
                 enabled: Boolean(p.supplies.enabled),
@@ -656,6 +704,7 @@ export function HomeDashboard({
         importedCoachSessions,
         importedPlaybooks,
         importedBoards,
+        importedTeamMembers,
       );
       setBackupNotice({
         type: 'success',
@@ -790,6 +839,41 @@ export function HomeDashboard({
             >
               {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
+
+            {onOpenLiveUpdates && (
+              <button
+                type="button"
+                onClick={onOpenLiveUpdates}
+                title={
+                  cloudEnabled && cloudUserEmail
+                    ? `Live Updates On (${cloudUserEmail})`
+                    : cloudEnabled
+                      ? 'Live Updates enabled — sign in to sync'
+                      : 'Live Updates Off (Local-Only) — click to turn on'
+                }
+                aria-label="Live Updates & Cloud Sync settings"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  cloudEnabled && cloudUserEmail
+                    ? cloudStatus === 'error'
+                      ? 'border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                      : 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                    : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                {cloudEnabled && cloudUserEmail ? (
+                  <Cloud className="w-3.5 h-3.5" />
+                ) : (
+                  <CloudOff className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden md:inline">
+                  {cloudEnabled && cloudUserEmail
+                    ? cloudStatus === 'syncing'
+                      ? 'Syncing'
+                      : 'Live'
+                    : 'Local'}
+                </span>
+              </button>
+            )}
 
             <PWAInstallButton />
 
@@ -1303,6 +1387,16 @@ export function HomeDashboard({
                               {subCount > 0
                                 ? ` · ${subCount} ${subCount === 1 ? 'folder' : 'folders'}`
                                 : ''}
+                              {(() => {
+                                const fEff = getEffectiveFolderSharing(folder, folders);
+                                if (fEff.mode === 'team' && fEff.autoShareChildren) {
+                                  return ` · Auto-share (${fEff.members.length})`;
+                                }
+                                if (fEff.mode === 'team') {
+                                  return ` · Shared (${fEff.members.length})`;
+                                }
+                                return '';
+                              })()}
                             </p>
                           </div>
                         </div>
@@ -1335,6 +1429,15 @@ export function HomeDashboard({
                             className="inline-flex items-center gap-0.5 shrink-0 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
                             onClick={(e) => e.stopPropagation()}
                           >
+                            <button
+                              type="button"
+                              aria-label={`Share folder ${folder.name}`}
+                              title="Share folder & auto-share settings"
+                              onClick={() => setShareTarget({ kind: 'folder', folder })}
+                              className="p-1 rounded text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer"
+                            >
+                              <Users className="w-3.5 h-3.5" />
+                            </button>
                             <button
                               type="button"
                               aria-label={`Add subfolder inside ${folder.name}`}
@@ -1548,6 +1651,18 @@ export function HomeDashboard({
                                 <button
                                   type="button"
                                   onClick={() => {
+                                    setShareTarget({ kind: 'project', project });
+                                    setOpenMenuId(null);
+                                  }}
+                                  className="w-full flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors cursor-pointer text-left"
+                                >
+                                  <Users className="w-3.5 h-3.5" />
+                                  <span>Share &amp; Access</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
                                     onDuplicateProject(project.id);
                                     setOpenMenuId(null);
                                   }}
@@ -1723,42 +1838,73 @@ export function HomeDashboard({
                           )}
                         </div>
 
-                        {(project.budget?.enabled || project.supplies?.enabled) && (
-                          <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                            {project.budget?.enabled && (() => {
-                              const bSummary = getBudgetSummary(project.budget);
-                              const pillColor = bSummary.isOverBudget
-                                ? 'text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800/70'
-                                : bSummary.isNearLimit
-                                  ? 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800/70'
-                                  : 'text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700/80';
-                              return (
-                                <span
-                                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-mono tabular-nums border ${pillColor}`}
-                                >
-                                  <Wallet className="w-3 h-3 shrink-0" aria-hidden="true" />
-                                  <span>
-                                    {bSummary.totalBudget > 0
-                                      ? `${formatCurrency(bSummary.totalSpent)} / ${formatCurrency(bSummary.totalBudget)} spent`
-                                      : `${formatCurrency(bSummary.totalSpent)} spent`}
-                                  </span>
+                        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                          {(() => {
+                            const eff = getEffectiveProjectSharing(project, folders);
+                            const ShareIcon = eff.isInherited
+                              ? FolderSync
+                              : eff.mode === 'team'
+                                ? Users
+                                : Lock;
+                            const badgeStyle = eff.needsSelection
+                              ? 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800/70'
+                              : eff.mode === 'team'
+                                ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800/70'
+                                : 'text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700/80';
+                            return (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setShareTarget({ kind: 'project', project });
+                                }}
+                                title={
+                                  eff.isInherited && eff.sourceFolder
+                                    ? `Inherited from folder ${eff.sourceFolder.name} — click to customize`
+                                    : eff.isCustomOverride
+                                      ? 'Custom sharing override — click to edit'
+                                      : 'Click to change sharing preferences'
+                                }
+                                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-medium border transition-opacity hover:opacity-85 cursor-pointer ${badgeStyle}`}
+                              >
+                                <ShareIcon className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                <span>{formatSharingBadge(eff)}</span>
+                              </button>
+                            );
+                          })()}
+                          {project.budget?.enabled && (() => {
+                            const bSummary = getBudgetSummary(project.budget);
+                            const pillColor = bSummary.isOverBudget
+                              ? 'text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800/70'
+                              : bSummary.isNearLimit
+                                ? 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800/70'
+                                : 'text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700/80';
+                            return (
+                              <span
+                                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-mono tabular-nums border ${pillColor}`}
+                              >
+                                <Wallet className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                <span>
+                                  {bSummary.totalBudget > 0
+                                    ? `${formatCurrency(bSummary.totalSpent)} / ${formatCurrency(bSummary.totalBudget)} spent`
+                                    : `${formatCurrency(bSummary.totalSpent)} spent`}
                                 </span>
-                              );
-                            })()}
-                            {project.supplies?.enabled && (() => {
-                              const items = project.supplies.items || [];
-                              const have = items.filter((i) => i.status === 'have').length;
-                              return (
-                                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-mono tabular-nums border text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/60 border-violet-200 dark:border-violet-800/70">
-                                  <Package className="w-3 h-3 shrink-0" aria-hidden="true" />
-                                  <span>
-                                    {have}/{items.length} supplies
-                                  </span>
+                              </span>
+                            );
+                          })()}
+                          {project.supplies?.enabled && (() => {
+                            const items = project.supplies.items || [];
+                            const have = items.filter((i) => i.status === 'have').length;
+                            return (
+                              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-mono tabular-nums border text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/60 border-violet-200 dark:border-violet-800/70">
+                                <Package className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                <span>
+                                  {have}/{items.length} supplies
                                 </span>
-                              );
-                            })()}
-                          </div>
-                        )}
+                              </span>
+                            );
+                          })()}
+                        </div>
                       </div>
 
                       {/* Progress Footer */}
@@ -1798,6 +1944,7 @@ export function HomeDashboard({
       {isFolderModalOpen && (
         <FolderModal
           folders={folders}
+          teamMembers={teamMembers}
           initialFolder={editingFolder}
           defaultParentId={defaultParentIdForModal}
           onClose={() => {
@@ -1805,12 +1952,31 @@ export function HomeDashboard({
             setEditingFolder(null);
             setDefaultParentIdForModal(null);
           }}
-          onSave={(name, color, parentId, existingId) => {
-            onSaveFolder(name, color, parentId, existingId);
+          onSave={(name, color, parentId, sharing, existingId) => {
+            onSaveFolder(name, color, parentId, sharing, existingId);
             setIsFolderModalOpen(false);
             setEditingFolder(null);
             setDefaultParentIdForModal(null);
           }}
+          onAddTeamMember={onAddTeamMember}
+          onDeleteTeamMember={onDeleteTeamMember}
+        />
+      )}
+
+      {shareTarget && (
+        <ShareModal
+          target={shareTarget}
+          folders={folders}
+          projects={projects}
+          teamMembers={teamMembers}
+          cloudEnabled={cloudEnabled}
+          cloudUserEmail={cloudUserEmail}
+          onOpenLiveUpdates={onOpenLiveUpdates}
+          onClose={() => setShareTarget(null)}
+          onSaveProjectSharing={onSaveProjectSharing}
+          onSaveFolderSharing={onSaveFolderSharing}
+          onAddTeamMember={onAddTeamMember}
+          onDeleteTeamMember={onDeleteTeamMember}
         />
       )}
     </div>

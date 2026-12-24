@@ -8,12 +8,43 @@ export type TaskPriority = 'Low' | 'Medium' | 'High' | 'Urgent';
 
 export type FolderColor = 'slate' | 'blue' | 'purple' | 'rose' | 'emerald' | 'amber';
 
+export type ShareRole = 'viewer' | 'editor';
+
+export interface TeamMember {
+  id: string;
+  name: string;
+  email: string;
+  defaultRole: ShareRole;
+}
+
+export interface ShareMember {
+  id: string;
+  name: string;
+  email: string;
+  role: ShareRole;
+}
+
+export interface FolderSharingSettings {
+  mode: 'private' | 'team';
+  autoShareChildren: boolean;
+  members: ShareMember[];
+}
+
+export interface ProjectSharingSettings {
+  mode: 'private' | 'team' | 'inherit';
+  members: ShareMember[];
+}
+
 export interface ProjectFolder {
   id: string;
   name: string;
   color: FolderColor;
   parentId?: string | null;
+  sharing?: FolderSharingSettings;
   createdAt: string;
+  cloudOwnerId?: string;
+  cloudOwnerName?: string;
+  cloudRole?: 'owner' | 'editor' | 'viewer';
 }
 
 export interface ProjectFileMeta {
@@ -221,9 +252,13 @@ export interface Project {
   notesContent?: string;
   links?: ProjectLink[];
   files?: ProjectFileMeta[];
+  sharing?: ProjectSharingSettings;
   createdAt: string;
   updatedAt: string;
   lastRisks?: PreMortemRisk[];
+  cloudOwnerId?: string;
+  cloudOwnerName?: string;
+  cloudRole?: 'owner' | 'editor' | 'viewer';
 }
 
 export interface ProjectTemplate {

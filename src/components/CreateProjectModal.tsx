@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { Folder, Wallet, X } from 'lucide-react';
 import {
   CATEGORIES,
@@ -13,23 +13,34 @@ import type {
   ProjectCategory,
   ProjectFolder,
   ProjectStatus,
+  ShareMember,
+  ShareRole,
+  TeamMember,
 } from '../types/project';
 import { flattenFolderTree } from '../utils/folderTree';
+import { findAutoShareFolder } from '../utils/sharing';
 import { CategoryIcon } from './CategoryIcon';
 import { PresetDetailsFields } from './PresetDetailsFields';
+import { SharingEditor, type SharingChoice } from './SharingEditor';
 
 interface CreateProjectModalProps {
   folders: ProjectFolder[];
+  teamMembers: TeamMember[];
   defaultFolderId?: string | null;
   onClose: () => void;
   onCreate: (project: Project) => void;
+  onAddTeamMember: (name: string, email: string, defaultRole: ShareRole) => TeamMember;
+  onDeleteTeamMember: (memberId: string) => void;
 }
 
 export function CreateProjectModal({
   folders,
+  teamMembers,
   defaultFolderId,
   onClose,
   onCreate,
+  onAddTeamMember,
+  onDeleteTeamMember,
 }: CreateProjectModalProps) {
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<ProjectCategory>('Project');
@@ -45,10 +56,26 @@ export function CreateProjectModal({
     createDefaultPresetDetails('Project'),
   );
   const [error, setError] = useState('');
+  const [sharingChoice, setSharingChoice] = useState<SharingChoice>(null);
+  const [shareMembers, setShareMembers] = useState<ShareMember[]>([]);
+  const [sharingError, setSharingError] = useState('');
+
+  const parentAutoShareFolder = useMemo(
+    () => findAutoShareFolder(folders, selectedFolderId || null),
+    [folders, selectedFolderId],
+  );
 
   const handleCategoryChange = (nextCategory: ProjectCategory) => {
     setCategory(nextCategory);
     setPresetDetails(createDefaultPresetDetails(nextCategory));
+  };
+
+  const handleFolderSelect = (nextFolderId: string) => {
+    setSelectedFolderId(nextFolderId);
+    const nextAuto = findAutoShareFolder(folders, nextFolderId || null);
+    if (!nextAuto && sharingChoice === 'inherit') {
+      setSharingChoice(null);
+    }
   };
 
   const handleSubmit = (e: FormEvent) => {
@@ -56,6 +83,14 @@ export function CreateProjectModal({
     const trimmed = title.trim();
     if (!trimmed) {
       setError('Please enter a project title.');
+      return;
+    }
+    if (!sharingChoice) {
+      setSharingError('Please select a sharing preference before creating this project.');
+      return;
+    }
+    if (sharingChoice === 'team' && shareMembers.length === 0) {
+      setSharingError('Add or select at least one teammate, or choose Only Me (Private).');
       return;
     }
 
@@ -73,6 +108,10 @@ export function CreateProjectModal({
       presetDetails,
       budget: createDefaultBudget(budgetEnabled, totalBudget),
       files: [],
+      sharing: {
+        mode: sharingChoice,
+        members: sharingChoice === 'team' ? shareMembers : [],
+      },
       tasks: [],
       createdAt: now,
       updatedAt: now,
@@ -144,7 +183,7 @@ export function CreateProjectModal({
               <select
                 id="create-project-folder"
                 value={selectedFolderId}
-                onChange={(e) => setSelectedFolderId(e.target.value)}
+                onChange={(e) => handleFolderSelect(e.target.value)}
                 className="w-full rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-900/15 dark:focus:ring-slate-100/20"
               >
                 <option value="">Unfiled (None)</option>
@@ -276,6 +315,28 @@ export function CreateProjectModal({
               category={category}
               details={presetDetails}
               onChange={setPresetDetails}
+            />
+          </div>
+
+          {/* Required Team Sharing Selection */}
+          <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
+            <SharingEditor
+              kind="project"
+              choice={sharingChoice}
+              members={shareMembers}
+              parentAutoShareFolder={parentAutoShareFolder}
+              teamMembers={teamMembers}
+              error={sharingError}
+              onChangeChoice={(next) => {
+                setSharingChoice(next);
+                if (sharingError) setSharingError('');
+              }}
+              onChangeMembers={(next) => {
+                setShareMembers(next);
+                if (sharingError) setSharingError('');
+              }}
+              onAddTeamMember={onAddTeamMember}
+              onDeleteTeamMember={onDeleteTeamMember}
             />
           </div>
 

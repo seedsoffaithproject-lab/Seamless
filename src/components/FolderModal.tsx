@@ -1,30 +1,60 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { Folder, X } from 'lucide-react';
 import { FOLDER_COLORS, FOLDER_COLOR_META } from '../constants/categories';
-import type { FolderColor, ProjectFolder } from '../types/project';
+import type {
+  FolderColor,
+  FolderSharingSettings,
+  ProjectFolder,
+  ShareMember,
+  ShareRole,
+  TeamMember,
+} from '../types/project';
 import { flattenFolderTree, getFolderSubtreeIds } from '../utils/folderTree';
+import { SharingEditor, type SharingChoice } from './SharingEditor';
 
 interface FolderModalProps {
   folders: ProjectFolder[];
+  teamMembers: TeamMember[];
   initialFolder?: ProjectFolder | null;
   defaultParentId?: string | null;
   onClose: () => void;
-  onSave: (name: string, color: FolderColor, parentId: string | null, existingId?: string) => void;
+  onSave: (
+    name: string,
+    color: FolderColor,
+    parentId: string | null,
+    sharing: FolderSharingSettings,
+    existingId?: string,
+  ) => void;
+  onAddTeamMember: (name: string, email: string, defaultRole: ShareRole) => TeamMember;
+  onDeleteTeamMember: (memberId: string) => void;
 }
 
 export function FolderModal({
   folders,
+  teamMembers,
   initialFolder,
   defaultParentId,
   onClose,
   onSave,
+  onAddTeamMember,
+  onDeleteTeamMember,
 }: FolderModalProps) {
   const [name, setName] = useState(initialFolder?.name ?? '');
   const [color, setColor] = useState<FolderColor>(initialFolder?.color ?? 'blue');
   const [parentId, setParentId] = useState<string>(
     initialFolder ? initialFolder.parentId || '' : defaultParentId || '',
   );
+  const [sharingChoice, setSharingChoice] = useState<SharingChoice>(() =>
+    initialFolder?.sharing ? initialFolder.sharing.mode : null,
+  );
+  const [shareMembers, setShareMembers] = useState<ShareMember[]>(
+    () => initialFolder?.sharing?.members ?? [],
+  );
+  const [autoShareChildren, setAutoShareChildren] = useState<boolean>(() =>
+    Boolean(initialFolder?.sharing?.autoShareChildren),
+  );
   const [error, setError] = useState('');
+  const [sharingError, setSharingError] = useState('');
 
   // Exclude self and descendants so a folder cannot be nested inside itself
   const validParents = useMemo(() => {
@@ -39,17 +69,31 @@ export function FolderModal({
       setError('Please enter a folder name.');
       return;
     }
-    onSave(trimmed, color, parentId || null, initialFolder?.id);
+    if (!sharingChoice) {
+      setSharingError('Please select a sharing preference for this folder.');
+      return;
+    }
+    if (sharingChoice === 'team' && shareMembers.length === 0) {
+      setSharingError('Add or select at least one teammate, or choose Only Me (Private).');
+      return;
+    }
+
+    const sharing: FolderSharingSettings = {
+      mode: sharingChoice === 'team' ? 'team' : 'private',
+      autoShareChildren: sharingChoice === 'team' ? autoShareChildren : false,
+      members: sharingChoice === 'team' ? shareMembers : [],
+    };
+    onSave(trimmed, color, parentId || null, sharing, initialFolder?.id);
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="folder-modal-title"
     >
-      <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl">
+      <div className="w-full max-w-lg rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl my-auto">
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-center gap-2">
             <Folder className={`w-4 h-4 ${FOLDER_COLOR_META[color].iconText}`} />
@@ -70,7 +114,7 @@ export function FolderModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+        <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
           <div>
             <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
               Folder Name <span className="text-rose-500">*</span>
@@ -136,6 +180,28 @@ export function FolderModal({
                 );
               })}
             </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
+            <SharingEditor
+              kind="folder"
+              choice={sharingChoice}
+              members={shareMembers}
+              autoShareChildren={autoShareChildren}
+              teamMembers={teamMembers}
+              error={sharingError}
+              onChangeChoice={(next) => {
+                setSharingChoice(next);
+                if (sharingError) setSharingError('');
+              }}
+              onChangeMembers={(next) => {
+                setShareMembers(next);
+                if (sharingError) setSharingError('');
+              }}
+              onChangeAutoShareChildren={setAutoShareChildren}
+              onAddTeamMember={onAddTeamMember}
+              onDeleteTeamMember={onDeleteTeamMember}
+            />
           </div>
 
           <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-200 dark:border-slate-800">

@@ -5,10 +5,13 @@ import {
   CalendarPlus,
   ChevronDown,
   ChevronUp,
+  Cloud,
   Compass,
   Folder,
+  FolderSync,
   LayoutTemplate,
   Loader2,
+  Lock,
   Moon,
   Package,
   Plus,
@@ -16,6 +19,7 @@ import {
   ShieldAlert,
   Sparkles,
   Sun,
+  Users,
   Wallet,
   Wand2,
   X,
@@ -34,11 +38,13 @@ import {
 } from '../services/geminiClient';
 import { exportProjectsToIcs } from '../utils/dateAndExport';
 import { flattenFolderTree } from '../utils/folderTree';
+import { formatSharingBadge, getEffectiveProjectSharing } from '../utils/sharing';
 import type {
   BudgetItem,
   CoachSession,
   CoachSource,
   CoachStep,
+  FolderSharingSettings,
   OfflinePlaybook,
   OtherPresetDetails,
   PreMortemRisk,
@@ -48,11 +54,14 @@ import type {
   ProjectCategory,
   ProjectFolder,
   ProjectLink,
+  ProjectSharingSettings,
   ProjectStatus,
   ProjectSupplies,
   ProjectTask,
+  ShareRole,
   SidekickPayload,
   TaskPriority,
+  TeamMember,
 } from '../types/project';
 import { BudgetPanel } from './BudgetPanel';
 import { CategoryIcon } from './CategoryIcon';
@@ -61,6 +70,7 @@ import { PresetDetailsFields } from './PresetDetailsFields';
 import { ProjectFilesPanel } from './ProjectFilesPanel';
 import { ProjectNotesLinksPanel } from './ProjectNotesLinksPanel';
 import { ProjectSummaryModal } from './ProjectSummaryModal';
+import { ShareModal } from './ShareModal';
 import { SidekickDrawer } from './SidekickDrawer';
 import { SuppliesPanel } from './SuppliesPanel';
 import { TaskBoard } from './TaskBoard';
@@ -69,12 +79,20 @@ interface ProjectWorkspaceProps {
   project: Project;
   allProjects: Project[];
   folders: ProjectFolder[];
+  teamMembers: TeamMember[];
   coachSessions: CoachSession[];
   customPlaybooks: OfflinePlaybook[];
   theme: 'light' | 'dark';
+  cloudEnabled?: boolean;
+  cloudUserEmail?: string | null;
+  onOpenLiveUpdates?: () => void;
   onToggleTheme: () => void;
   onBackHome: () => void;
   onUpdateProject: (updated: Project) => void;
+  onSaveProjectSharing: (projectId: string, sharing: ProjectSharingSettings) => void;
+  onSaveFolderSharing: (folderId: string, sharing: FolderSharingSettings) => void;
+  onAddTeamMember: (name: string, email: string, defaultRole: ShareRole) => TeamMember;
+  onDeleteTeamMember: (memberId: string) => void;
   onConvertCategory: (projectId: string, targetCategory: ProjectCategory) => void;
   onDeleteTask: (projectId: string, task: ProjectTask) => void;
   onSaveAsTemplate: (project: Project) => void;
@@ -106,12 +124,20 @@ export function ProjectWorkspace({
   project,
   allProjects,
   folders,
+  teamMembers,
   coachSessions,
   customPlaybooks,
   theme,
+  cloudEnabled = false,
+  cloudUserEmail = null,
+  onOpenLiveUpdates,
   onToggleTheme,
   onBackHome,
   onUpdateProject,
+  onSaveProjectSharing,
+  onSaveFolderSharing,
+  onAddTeamMember,
+  onDeleteTeamMember,
   onConvertCategory,
   onDeleteTask,
   onSaveAsTemplate,
@@ -126,6 +152,7 @@ export function ProjectWorkspace({
 }: ProjectWorkspaceProps) {
   const [isPresetExpanded, setIsPresetExpanded] = useState(true);
   const [isSummaryOpen, setIsSummaryOpen] = useState(false);
+  const [isShareOpen, setIsShareOpen] = useState(false);
   const [isCoachOpen, setIsCoachOpen] = useState(false);
   const [activeCoachSessionId, setActiveCoachSessionId] = useState<string | null>(null);
   const [aiNotes, setAiNotes] = useState('');
@@ -544,6 +571,49 @@ export function ProjectWorkspace({
               <LayoutTemplate className="w-3.5 h-3.5" />
             </button>
 
+            {(() => {
+              const eff = getEffectiveProjectSharing(project, folders);
+              const ShareIcon = eff.isInherited
+                ? FolderSync
+                : eff.mode === 'team'
+                  ? Users
+                  : Lock;
+              return (
+                <button
+                  type="button"
+                  onClick={() => setIsShareOpen(true)}
+                  title="Manage sharing preferences"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                    eff.needsSelection
+                      ? 'border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300'
+                      : eff.mode === 'team'
+                        ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                        : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <ShareIcon className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{formatSharingBadge(eff)}</span>
+                </button>
+              );
+            })()}
+
+            {onOpenLiveUpdates && (
+              <button
+                type="button"
+                onClick={onOpenLiveUpdates}
+                title={cloudEnabled && cloudUserEmail ? `Live Updates On (${cloudUserEmail})` : 'Live Updates Off (Local-Only)'}
+                aria-label="Live Updates settings"
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                  cloudEnabled && cloudUserEmail
+                    ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                    : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Cloud className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">{cloudEnabled && cloudUserEmail ? 'Live' : 'Cloud'}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setIsSummaryOpen(true)}
@@ -616,6 +686,14 @@ export function ProjectWorkspace({
 
       {/* Main Workspace Container */}
       <main className="print-hide flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+        {project.cloudRole === 'viewer' && (
+          <div className="flex items-center gap-2 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-300">
+            <Lock className="w-4 h-4 shrink-0" />
+            <span>
+              <strong>View-only access</strong> — shared by {project.cloudOwnerName || 'the owner'}. You can view live updates, but changes won&apos;t save back to the cloud.
+            </span>
+          </div>
+        )}
         {/* Category Preset Details Card */}
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
           <button
@@ -838,6 +916,24 @@ export function ProjectWorkspace({
       {/* Shareable Summary / Print Modal */}
       {isSummaryOpen && (
         <ProjectSummaryModal project={project} onClose={() => setIsSummaryOpen(false)} />
+      )}
+
+      {/* Team Sharing Preferences Modal */}
+      {isShareOpen && (
+        <ShareModal
+          target={{ kind: 'project', project }}
+          folders={folders}
+          projects={allProjects}
+          teamMembers={teamMembers}
+          cloudEnabled={cloudEnabled}
+          cloudUserEmail={cloudUserEmail}
+          onOpenLiveUpdates={onOpenLiveUpdates}
+          onClose={() => setIsShareOpen(false)}
+          onSaveProjectSharing={onSaveProjectSharing}
+          onSaveFolderSharing={onSaveFolderSharing}
+          onAddTeamMember={onAddTeamMember}
+          onDeleteTeamMember={onDeleteTeamMember}
+        />
       )}
 
       {/* Category-Adaptive AI Sidekick Drawer */}
