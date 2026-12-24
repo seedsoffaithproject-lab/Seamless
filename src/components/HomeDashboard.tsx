@@ -183,6 +183,7 @@ interface HomeDashboardProps {
 }
 
 type FilterTab = 'All' | ProjectCategory;
+type ScopeFilter = 'all' | 'private' | 'team';
 
 const FILTER_TABS: FilterTab[] = ['All', ...CATEGORIES];
 
@@ -256,6 +257,7 @@ export function HomeDashboard({
 }: HomeDashboardProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTab, setActiveTab] = useState<FilterTab>('All');
+  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>('all');
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
@@ -498,24 +500,62 @@ export function HomeDashboard({
     return counts;
   }, [projects, folders]);
 
+  const scopeCounts = useMemo(() => {
+    let privateCount = 0;
+    let teamCount = 0;
+    for (const p of folderFilteredProjects) {
+      const eff = getEffectiveProjectSharing(p, folders);
+      if (eff.mode === 'team') teamCount += 1;
+      else privateCount += 1;
+    }
+    return {
+      all: folderFilteredProjects.length,
+      private: privateCount,
+      team: teamCount,
+    };
+  }, [folderFilteredProjects, folders]);
+
+  const scopedProjects = useMemo(() => {
+    if (scopeFilter === 'all') return folderFilteredProjects;
+    return folderFilteredProjects.filter((p) => {
+      const eff = getEffectiveProjectSharing(p, folders);
+      return scopeFilter === 'team' ? eff.mode === 'team' : eff.mode === 'private';
+    });
+  }, [folderFilteredProjects, scopeFilter, folders]);
+
+  const visibleSubfolders = useMemo(() => {
+    if (scopeFilter === 'all') return directSubfolders;
+    return directSubfolders.filter((folder) => {
+      const fEff = getEffectiveFolderSharing(folder, folders);
+      const folderMatches = scopeFilter === 'team' ? fEff.mode === 'team' : fEff.mode === 'private';
+      if (folderMatches) return true;
+      const subtree = getFolderSubtreeIds(folders, folder.id);
+      return projects.some((p) => {
+        if (!p.folderId || !subtree.has(p.folderId)) return false;
+        const pEff = getEffectiveProjectSharing(p, folders);
+        return scopeFilter === 'team' ? pEff.mode === 'team' : pEff.mode === 'private';
+      });
+    });
+  }, [directSubfolders, scopeFilter, folders, projects]);
+
   const countsByTab = useMemo(() => {
     const counts: Record<FilterTab, number> = {
-      All: folderFilteredProjects.length,
+      All: scopedProjects.length,
       Event: 0,
       Creative: 0,
       Project: 0,
       Task: 0,
       Other: 0,
     };
-    for (const p of folderFilteredProjects) {
+    for (const p of scopedProjects) {
       counts[p.category] += 1;
     }
     return counts;
-  }, [folderFilteredProjects]);
+  }, [scopedProjects]);
 
   const filteredProjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return folderFilteredProjects.filter((project) => {
+    return scopedProjects.filter((project) => {
       if (activeTab !== 'All' && project.category !== activeTab) {
         return false;
       }
@@ -530,7 +570,7 @@ export function HomeDashboard({
         detailsStr.includes(q)
       );
     });
-  }, [folderFilteredProjects, activeTab, searchQuery, folderMap]);
+  }, [scopedProjects, activeTab, searchQuery, folderMap]);
 
   const totalStats = useMemo(() => {
     const totalTasks = projects.reduce((sum, p) => sum + p.tasks.length, 0);
@@ -1354,9 +1394,9 @@ export function HomeDashboard({
               </div>
 
               {/* Direct Subfolders Grid */}
-              {directSubfolders.length > 0 && (
+              {visibleSubfolders.length > 0 && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                  {directSubfolders.map((folder) => {
+                  {visibleSubfolders.map((folder) => {
                     const cMeta = FOLDER_COLOR_META[folder.color] ?? FOLDER_COLOR_META.blue;
                     const totalProjectsInTree = recursiveCountsByFolder[folder.id] ?? 0;
                     const subCount = getDirectSubfolderCount(folders, folder.id);
@@ -1496,49 +1536,99 @@ export function HomeDashboard({
                       : 'Project Workspace'}
                 </h1>
                 <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-                  {folderFilteredProjects.length}{' '}
-                  {folderFilteredProjects.length === 1 ? 'project' : 'projects'}
-                  {selectedFolderId === 'ALL'
-                    ? ` · ${totalStats.doneTasks} of ${totalStats.totalTasks} tasks completed`
-                    : ' in this view'}
+                  {scopedProjects.length}{' '}
+                  {scopedProjects.length === 1 ? 'project' : 'projects'}
+                  {scopeFilter === 'private'
+                    ? ' (private)'
+                    : scopeFilter === 'team'
+                      ? ' (shared with team)'
+                      : selectedFolderId === 'ALL'
+                        ? ` · ${totalStats.doneTasks} of ${totalStats.totalTasks} tasks completed`
+                        : ' in this view'}
                 </p>
               </div>
 
-              <div
-                role="tablist"
-                aria-label="Filter projects by category"
-                className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto"
-              >
-                {FILTER_TABS.map((tab) => {
-                  const isActive = activeTab === tab;
-                  const activeClass =
-                    tab === 'All'
-                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
-                      : `${CATEGORY_META[tab].activeTabClass} shadow-xs`;
-                  return (
-                    <button
-                      key={tab}
-                      type="button"
-                      role="tab"
-                      aria-selected={isActive}
-                      onClick={() => setActiveTab(tab)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                        isActive
-                          ? activeClass
-                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                      }`}
-                    >
-                      <span>{tab}</span>
-                      <span
-                        className={`tabular-nums text-[11px] ${
-                          isActive ? 'opacity-90' : 'text-slate-400 dark:text-slate-500'
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Lightweight Workspace Scope Switcher: All | Private | Team */}
+                <div
+                  role="tablist"
+                  aria-label="Filter projects by privacy scope"
+                  className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shrink-0"
+                >
+                  {(
+                    [
+                      { id: 'all', label: 'All', count: scopeCounts.all },
+                      { id: 'private', label: 'Private', count: scopeCounts.private, icon: Lock },
+                      { id: 'team', label: 'Team', count: scopeCounts.team, icon: Users },
+                    ] as const
+                  ).map((item) => {
+                    const isActive = scopeFilter === item.id;
+                    const Icon = 'icon' in item ? item.icon : null;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        onClick={() => setScopeFilter(item.id)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          isActive
+                            ? item.id === 'team'
+                              ? 'bg-emerald-600 text-white shadow-xs'
+                              : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                         }`}
                       >
-                        {countsByTab[tab]}
-                      </span>
-                    </button>
-                  );
-                })}
+                        {Icon && <Icon className="w-3 h-3" aria-hidden="true" />}
+                        <span>{item.label}</span>
+                        <span
+                          className={`tabular-nums text-[11px] ${
+                            isActive ? 'opacity-90' : 'text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
+                          {item.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div
+                  role="tablist"
+                  aria-label="Filter projects by category"
+                  className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto max-w-full"
+                >
+                  {FILTER_TABS.map((tab) => {
+                    const isActive = activeTab === tab;
+                    const activeClass =
+                      tab === 'All'
+                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : `${CATEGORY_META[tab].activeTabClass} shadow-xs`;
+                    return (
+                      <button
+                        key={tab}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        onClick={() => setActiveTab(tab)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          isActive
+                            ? activeClass
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        <span>{tab}</span>
+                        <span
+                          className={`tabular-nums text-[11px] ${
+                            isActive ? 'opacity-90' : 'text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
+                          {countsByTab[tab]}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
 
@@ -1590,6 +1680,7 @@ export function HomeDashboard({
                       onClick={() => {
                         setSearchQuery('');
                         setActiveTab('All');
+                        setScopeFilter('all');
                         onSelectFolder('ALL');
                       }}
                       className="px-4 py-2 rounded-lg text-sm font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
