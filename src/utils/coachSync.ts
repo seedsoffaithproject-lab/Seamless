@@ -149,3 +149,63 @@ export function syncSessionToLinkedProject(
     updatedAt: new Date().toISOString(),
   };
 }
+
+/**
+ * Reverse-syncs task completion status and subtask ticks from a linked
+ * dashboard project back into its Coach session. Returns null if unchanged.
+ */
+export function syncLinkedProjectToSession(
+  session: CoachSession,
+  project: Project,
+): CoachSession | null {
+  if (session.linkedProjectId !== project.id) return null;
+
+  const taskByStepId = new Map<string, Project['tasks'][number]>();
+  for (const task of project.tasks) {
+    if (task.coachStepId) {
+      taskByStepId.set(task.coachStepId, task);
+    }
+  }
+  if (taskByStepId.size === 0) return null;
+
+  let changed = false;
+  const nextSteps = session.steps.map((step) => {
+    const task = taskByStepId.get(step.id);
+    if (!task) return step;
+
+    const nextCompleted = task.status === 'done';
+    let nextCheckedItems = step.checkedItems;
+
+    if (Array.isArray(task.subtasks) && task.subtasks.length === step.checklist.length) {
+      const derivedChecked: number[] = [];
+      task.subtasks.forEach((sub, idx) => {
+        if (sub.done) derivedChecked.push(idx);
+      });
+      const sameLength = derivedChecked.length === step.checkedItems.length;
+      const sameItems =
+        sameLength && derivedChecked.every((v, i) => v === step.checkedItems[i]);
+      if (!sameItems) {
+        nextCheckedItems = derivedChecked;
+      }
+    }
+
+    if (nextCompleted !== step.completed || nextCheckedItems !== step.checkedItems) {
+      changed = true;
+      return {
+        ...step,
+        completed: nextCompleted,
+        checkedItems: nextCheckedItems,
+      };
+    }
+
+    return step;
+  });
+
+  if (!changed) return null;
+  return {
+    ...session,
+    steps: nextSteps,
+    updatedAt: new Date().toISOString(),
+  };
+}
+

@@ -466,6 +466,7 @@ export interface CoachStepInput {
   type: CoachStepInputType;
   label: string;
   prompt?: string;
+  example?: string;
   textValue?: string;
   tableValue?: CoachStepInputTable;
   imageValue?: CoachStepInputImage;
@@ -483,6 +484,7 @@ export interface CoachStep {
   checkedItems: number[];
   proTip: string;
   pitfall?: string;
+  examples?: string[];
   estimatedTime: string;
   priority: TaskPriority;
   suggestedDueDays?: number;

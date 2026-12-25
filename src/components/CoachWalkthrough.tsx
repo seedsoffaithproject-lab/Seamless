@@ -32,7 +32,11 @@ import type {
   Project,
   ProjectCategory,
 } from '../types/project';
-import { getEffectiveStepInputs, isStepInputFilled } from '../utils/coachInputs';
+import {
+  getEffectiveStepExamples,
+  getEffectiveStepInputs,
+  isStepInputFilled,
+} from '../utils/coachInputs';
 import { EMPTY_COACH_INPUTS } from '../utils/coachSync';
 import { addDaysIso, sanitizeExternalUrl, toLocalDateIso } from '../utils/dateAndExport';
 import { CategoryIcon } from './CategoryIcon';
@@ -743,10 +747,47 @@ export function CoachWalkthrough({
                 )}
               </div>
 
+              {/* Examples for Your Goal (AI-generated or smart offline fallback) */}
+              {(() => {
+                const examples = getEffectiveStepExamples(currentStep, session.goal);
+                if (examples.length === 0) return null;
+                return (
+                  <div className="rounded-lg border border-sky-200/80 dark:border-sky-900/60 bg-sky-50/50 dark:bg-sky-950/20 p-3.5 space-y-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-sky-800 dark:text-sky-300">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Examples for Your Goal</span>
+                    </div>
+                    <ul className="space-y-1.5">
+                      {examples.map((ex, exIdx) => (
+                        <li
+                          key={`${currentStep.id}-ex-${exIdx}`}
+                          className="flex items-start justify-between gap-2 text-xs text-slate-700 dark:text-slate-300 leading-relaxed"
+                        >
+                          <span className="flex-1">• {ex}</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const existing = currentStep.notes?.trim();
+                              const nextNotes = existing ? `${existing}\n\n${ex}` : ex;
+                              handleStepNotesChange(currentStep.id, nextNotes);
+                            }}
+                            className="shrink-0 px-2 py-0.5 rounded border border-sky-200 dark:border-sky-800 bg-white dark:bg-slate-900 hover:bg-sky-50 dark:hover:bg-sky-950/60 text-[10px] font-medium text-sky-700 dark:text-sky-300 cursor-pointer"
+                          >
+                            Add to Notes
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })()}
+
               {/* Dynamic Step Deliverable Inputs (text, table, image, link, list) */}
               <StepDeliverablesPanel
                 inputs={getEffectiveStepInputs(currentStep)}
                 onChange={(nextInputs) => handleStepInputsChange(currentStep.id, nextInputs)}
+                step={currentStep}
+                goal={session.goal}
                 linkedProject={Boolean(linkedProject)}
               />
 

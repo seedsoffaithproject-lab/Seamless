@@ -14,6 +14,7 @@ export function createEmptyStepInput(
   options?: {
     id?: string;
     prompt?: string;
+    example?: string;
     columns?: string[];
   },
 ): CoachStepInput {
@@ -23,6 +24,7 @@ export function createEmptyStepInput(
     type,
     label: label.trim() || defaultLabelForType(type),
     prompt: options?.prompt?.trim() || undefined,
+    example: options?.example?.trim() || undefined,
   };
 
   if (type === 'table') {
@@ -250,6 +252,155 @@ export function getEffectiveStepInputs(step: CoachStep): CoachStepInput[] {
     return step.inputs;
   }
   return inferStepInputs(step);
+}
+
+function shortGoal(goal: string): string {
+  const cleaned = goal.trim().replace(/^["']|["']$/g, '');
+  if (!cleaned) return 'your project';
+  return cleaned.length > 52 ? `${cleaned.slice(0, 49).trim()}...` : cleaned;
+}
+
+/**
+ * Generates goal-aware concrete examples for a coaching step when none were
+ * returned by the AI (e.g., offline playbooks, guided wizard, or older saved sessions).
+ */
+export function inferStepExamples(step: CoachStep, goal: string): string[] {
+  const g = shortGoal(goal);
+  const corpus = [step.title, step.summary, ...(step.checklist || [])]
+    .join(' ')
+    .toLowerCase();
+
+  if (/\b(objective statement|1-sentence goal|one-sentence goal|mission|purpose|clarify)\b/.test(corpus)) {
+    return [
+      `Objective statement: "Successfully deliver ${g} on schedule by aligning core stakeholders, completing key milestones, and hitting our primary outcome."`,
+      `Non-goal example: "Skip secondary polish or optional add-ons until the core version of ${g} is complete and tested."`,
+    ];
+  }
+  if (/\b(budget|cost|expense|quote|pricing|spend)\b/.test(corpus)) {
+    return [
+      `Line item example: "Core materials / tools — Est: $350 | Actual: $320 | Status: Paid (keep a 10–15% contingency row)."`,
+      `Tip: Compare at least 2 quotes side by side for any single cost over 20% of your total budget.`,
+    ];
+  }
+  if (/\b(run-of-show|run of show|schedule|timeline|agenda|itinerary)\b/.test(corpus)) {
+    return [
+      `Row example: "09:00–09:15 | Welcome & check-in | Lead Host | Test audio & share quick agenda link."`,
+      `Add a 10-minute buffer block before every major transition so small delays don't ripple forward.`,
+    ];
+  }
+  if (/\b(vendor|supplier|contact|helper|stakeholder|team|roster|guest)\b/.test(corpus)) {
+    return [
+      `Row example: "Alex Rivera | Setup Lead | alex@example.com | Confirmed — arriving 45 min early."`,
+      `Record backup contacts for any critical role or supplier so you are never stuck waiting on one person.`,
+    ];
+  }
+  if (/\b(invite|invitation|email|announcement|message|thank-you|recap)\b/.test(corpus)) {
+    return [
+      `Subject: "Quick update on ${g} — dates, details & next step"`,
+      `Opening line: "We're excited to share the plan for ${g}. Here's what to expect, when it happens, and how to RSVP by Friday."`,
+    ];
+  }
+  if (/\b(moodboard|mood board|mockup|wireframe|sketch|logo|banner|poster|visual|artwork|design)\b/.test(corpus)) {
+    return [
+      `Upload 1 clear reference image or rough sketch showing layout, color direction, and key focal point for ${g}.`,
+      `Add a caption noting 2–3 adjectives (e.g., "clean, warm, high-contrast") so feedback stays specific.`,
+    ];
+  }
+  if (/\b(measurable|kpi|metrics?|success criteria|definition of done)\b/.test(corpus)) {
+    return [
+      `Outcome example: "Complete ${g} with 100% of core checklist items verified and gather feedback from at least 5 people within 7 days."`,
+      `Pair one output metric (what you ship) with one outcome metric (the impact it creates).`,
+    ];
+  }
+  if (/\b(review|test|feedback|retro|lessons|follow-up)\b/.test(corpus)) {
+    return [
+      `Lessons note: "What went smoothly: early check-in saved time. What to improve next time: lock final details 48 hours sooner."`,
+      `Ask one specific question when collecting feedback (e.g., "What was the single most confusing or helpful part?").`,
+    ];
+  }
+
+  return [
+    `Strong finish for "${step.title}": produce one concrete artifact for ${g} (even a rough v1) and record the main decision you made.`,
+    `If you feel stuck, timebox a 15-minute rough draft first—refining a starter version is much faster than aiming for perfection upfront.`,
+  ];
+}
+
+export function getEffectiveStepExamples(step: CoachStep, goal: string): string[] {
+  if (Array.isArray(step.examples) && step.examples.length > 0) {
+    return step.examples;
+  }
+  return inferStepExamples(step, goal);
+}
+
+/**
+ * Provides a concrete starter example for an individual step input section
+ * when the AI didn't supply one (or for offline/existing sessions).
+ */
+export function inferInputExample(
+  input: CoachStepInput,
+  step: CoachStep,
+  goal: string,
+): string {
+  if (input.example?.trim()) return input.example.trim();
+  const g = shortGoal(goal);
+  const labelLower = input.label.toLowerCase();
+
+  if (input.type === 'table' && input.tableValue) {
+    const cols = input.tableValue.columns;
+    const sampleCells = cols.map((col, idx) => {
+      const c = col.toLowerCase();
+      if (c.includes('time')) return '09:00 AM';
+      if (c.includes('cost') || c.includes('budget') || c.includes('est') || c.includes('actual')) return '$250';
+      if (c.includes('status')) return 'Confirmed';
+      if (c.includes('owner') || c.includes('role') || c.includes('lead')) return 'Alex';
+      if (c.includes('contact') || c.includes('email')) return 'alex@example.com';
+      if (c.includes('due') || c.includes('date') || c.includes('target')) return 'Next Fri';
+      if (c.includes('pros')) return 'Fast to launch, low cost';
+      if (c.includes('cons')) return 'Fewer customization options';
+      if (c.includes('decision')) return 'Shortlist';
+      if (c.includes('activity')) return `Kickoff for ${g}`;
+      if (idx === 0) return `Core item for ${g}`;
+      return 'Add detail here';
+    });
+    return sampleCells.join(' | ');
+  }
+
+  if (input.type === 'image') {
+    return `Example: Upload a quick sketch, screenshot, moodboard collage, or photo showing the look/layout you want for ${g}, then note what you like or want changed in the caption.`;
+  }
+
+  if (input.type === 'link') {
+    return `Example label: "${g} Working Draft" — URL: https://docs.google.com/... or Figma / GitHub link`;
+  }
+
+  if (input.type === 'checklist') {
+    return `Example items:\n- Draft v1 for ${g}\n- Share with one reviewer for quick feedback\n- Finalize and mark step done`;
+  }
+
+  // Text input examples
+  if (labelLower.includes('objective')) {
+    return `Deliver ${g} by setting clear scope, hitting key milestones on schedule, and achieving a measurable result without unnecessary extras.`;
+  }
+  if (labelLower.includes('non-goal')) {
+    return `- Out of scope for v1: nice-to-have polish that doesn't affect the core outcome of ${g}\n- Deferring optional add-ons until after initial feedback`;
+  }
+  if (labelLower.includes('outcome') || labelLower.includes('success') || labelLower.includes('kpi')) {
+    return `- Complete 100% of must-have checklist items on time\n- Confirm positive feedback or sign-off from key stakeholders within 1 week`;
+  }
+  if (labelLower.includes('invite') || labelLower.includes('message') || labelLower.includes('email')) {
+    return `Subject: You're invited — ${g}\n\nHi everyone,\nWe're moving forward with ${g}. Here's the date, key details, and what to bring. Please reply by Friday to confirm!`;
+  }
+  if (labelLower.includes('follow-up') || labelLower.includes('recap')) {
+    return `Thanks again for being part of ${g}! Here's a quick recap of what we completed, links to key materials, and our top 2 next steps.`;
+  }
+  if (labelLower.includes('outline')) {
+    return `1. Hook & goal for ${g}\n2. Key points or phases (3 bullets)\n3. Concrete next action & timeline`;
+  }
+  if (labelLower.includes('feedback') || labelLower.includes('lessons')) {
+    return `What worked well:\n- Starting with a clear draft saved time.\n\nWhat to improve next time:\n- Confirm dependencies 2 days earlier.`;
+  }
+
+  return `Draft for "${step.title}": For ${g}, focus first on completing the core requirement, then jot down your key decision and next action.`;
 }
 
 export function isStepInputFilled(input: CoachStepInput): boolean {

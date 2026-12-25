@@ -36,6 +36,7 @@ import { SAMPLE_PROJECTS } from './data/sampleProjects';
 import {
   formatCoachBriefBlock,
   formatCoachStepNotes,
+  syncLinkedProjectToSession,
   syncSessionToLinkedProject,
 } from './utils/coachSync';
 import { addDaysIso, sanitizeExternalUrl, toLocalDateIso } from './utils/dateAndExport';
@@ -718,6 +719,9 @@ export default function App() {
 
   const handleUpdateProject = (updated: Project) => {
     setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    setCoachSessions((prev) =>
+      prev.map((s) => syncLinkedProjectToSession(s, updated) ?? s),
+    );
     markProjectDirty(updated.id);
   };
 
@@ -868,17 +872,18 @@ export default function App() {
   };
 
   const handleToggleTaskDoneGlobal = (projectId: string, taskId: string) => {
-    setProjects((prev) =>
-      prev.map((p) => {
-        if (p.id !== projectId) return p;
-        return {
-          ...p,
-          updatedAt: new Date().toISOString(),
-          tasks: p.tasks.map((t) =>
-            t.id === taskId ? { ...t, status: t.status === 'done' ? 'todo' : 'done' } : t,
-          ),
-        };
-      }),
+    const existing = projects.find((p) => p.id === projectId);
+    if (!existing) return;
+    const updatedProject: Project = {
+      ...existing,
+      updatedAt: new Date().toISOString(),
+      tasks: existing.tasks.map((t) =>
+        t.id === taskId ? { ...t, status: t.status === 'done' ? 'todo' : 'done' } : t,
+      ),
+    };
+    setProjects((prev) => prev.map((p) => (p.id === projectId ? updatedProject : p)));
+    setCoachSessions((prev) =>
+      prev.map((s) => syncLinkedProjectToSession(s, updatedProject) ?? s),
     );
     markProjectDirty(projectId);
   };

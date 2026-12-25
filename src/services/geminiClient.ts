@@ -978,6 +978,7 @@ Respond ONLY with a valid JSON object (no extra commentary before or after) matc
       "checklist": ["2 to 4 concrete micro-actions to check off"],
       "proTip": "One high-leverage tip from real practitioners.",
       "pitfall": "One common mistake to avoid on this step.",
+      "examples": ["2 concrete, realistic examples tailored directly to the user's exact goal showing what a great result looks like"],
       "estimatedTime": "e.g. 30m, 1.5h, 3h",
       "priority": "Low | Medium | High | Urgent",
       "suggestedDueDays": 2,
@@ -986,6 +987,7 @@ Respond ONLY with a valid JSON object (no extra commentary before or after) matc
           "type": "text | table | image | link | checklist",
           "label": "Short deliverable label (e.g. Objective Statement, Budget Breakdown Table, Moodboard Image)",
           "prompt": "1 concise sentence explaining what the user should fill in or upload",
+          "example": "A concrete starter example tailored to the user's exact goal (for tables, show one sample row separated by ' | ' matching the columns)",
           "columns": ["Optional 2-5 column headers ONLY when type is table, e.g. Item, Owner, Cost, Status"]
         }
       ]
@@ -993,7 +995,7 @@ Respond ONLY with a valid JSON object (no extra commentary before or after) matc
   ]
 }
 
-For each step, include 1 to 3 matching "inputs" matched directly to what the step asks the user to create (e.g. "text" for an objective statement/draft/summary/criteria, "table" for a schedule/budget/comparison/vendor list/roster, "image" for a mockup/logo/moodboard/photo/diagram, "link" for a doc/deck/repo/website URL, "checklist" for a custom deliverable list).
+For each step, provide 2 concrete goal-specific "examples" and 1 to 3 matching "inputs" tied directly to what the step asks the user to create (each input having a tailored "example" the user can learn from or use as a starter). Use "text" for an objective statement/draft/summary/criteria, "table" for a schedule/budget/comparison/vendor list/roster, "image" for a mockup/logo/moodboard/photo/diagram, "link" for a doc/deck/repo/website URL, "checklist" for a custom deliverable list.
 Make sure steps are ordered chronologically with increasing suggestedDueDays integers starting from 1.`;
 
   const { text, sources, searchQueries } = await callGeminiWithSearch(prompt);
@@ -1031,15 +1033,23 @@ Make sure steps are ordered chronologically with increasing suggestedDueDays int
               : 'text';
             const label = typeof inp.label === 'string' && inp.label.trim() ? inp.label.trim() : '';
             const promptText = typeof inp.prompt === 'string' ? inp.prompt.trim() : undefined;
+            const exampleText = typeof inp.example === 'string' ? inp.example.trim() : undefined;
             const columns = Array.isArray(inp.columns)
               ? inp.columns.filter((c): c is string => typeof c === 'string' && c.trim() !== '')
               : undefined;
             return createEmptyStepInput(inputType, label, {
               id: `${stepId}-in-${inpIdx}`,
               prompt: promptText,
+              example: exampleText,
               columns,
             });
           });
+
+        const parsedExamples = Array.isArray(s.examples)
+          ? s.examples
+              .filter((ex): ex is string => typeof ex === 'string' && ex.trim() !== '')
+              .slice(0, 4)
+          : undefined;
 
         const baseStep: CoachStep = {
           id: stepId,
@@ -1052,6 +1062,7 @@ Make sure steps are ordered chronologically with increasing suggestedDueDays int
           checkedItems: [],
           proTip: typeof s.proTip === 'string' ? s.proTip.trim() : '',
           pitfall: typeof s.pitfall === 'string' && s.pitfall.trim() ? s.pitfall.trim() : undefined,
+          examples: parsedExamples && parsedExamples.length > 0 ? parsedExamples : undefined,
           estimatedTime: typeof s.estimatedTime === 'string' ? s.estimatedTime.trim() : '1h',
           priority: normalizeCoachPriority(s.priority),
           suggestedDueDays: Math.max(1, Math.round(Number(s.suggestedDueDays) || (idx + 1) * 2)),

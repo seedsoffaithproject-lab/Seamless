@@ -5,18 +5,21 @@ import {
   ExternalLink,
   FileText,
   Image as ImageIcon,
+  Lightbulb,
   Link2,
   ListChecks,
   Plus,
+  Sparkles,
   Table2,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import type { CoachStepInput, CoachStepInputType } from '../types/project';
+import type { CoachStep, CoachStepInput, CoachStepInputType } from '../types/project';
 import {
   compressImageFileToDataUrl,
   createEmptyStepInput,
+  inferInputExample,
   isStepInputFilled,
 } from '../utils/coachInputs';
 import { sanitizeExternalUrl } from '../utils/dateAndExport';
@@ -24,6 +27,8 @@ import { sanitizeExternalUrl } from '../utils/dateAndExport';
 interface StepDeliverablesPanelProps {
   inputs: CoachStepInput[];
   onChange: (nextInputs: CoachStepInput[]) => void;
+  step?: CoachStep;
+  goal?: string;
   linkedProject?: boolean;
 }
 
@@ -57,12 +62,57 @@ function TypeIcon({ type, className = 'w-3.5 h-3.5' }: { type: CoachStepInputTyp
 export function StepDeliverablesPanel({
   inputs,
   onChange,
+  step,
+  goal = '',
   linkedProject = false,
 }: StepDeliverablesPanelProps) {
   const [showAddMenu, setShowAddMenu] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadingId, setUploadingId] = useState<string | null>(null);
+  const [openExampleIds, setOpenExampleIds] = useState<Record<string, boolean>>({});
   const fileRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  const toggleExample = (id: string) => {
+    setOpenExampleIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const handleUseStarter = (inp: CoachStepInput, exampleText: string) => {
+    if (inp.type === 'text') {
+      updateInput(inp.id, (curr) => ({ ...curr, textValue: exampleText }));
+    } else if (inp.type === 'table' && inp.tableValue) {
+      const cells = exampleText.split('|').map((c) => c.trim());
+      const newRow = inp.tableValue.columns.map((_, idx) => cells[idx] ?? '');
+      updateInput(inp.id, (curr) => {
+        if (!curr.tableValue) return curr;
+        const firstEmptyIdx = curr.tableValue.rows.findIndex((r) =>
+          r.every((c) => c.trim() === ''),
+        );
+        const rows =
+          firstEmptyIdx !== -1
+            ? curr.tableValue.rows.map((r, i) => (i === firstEmptyIdx ? newRow : r))
+            : [...curr.tableValue.rows, newRow];
+        return { ...curr, tableValue: { ...curr.tableValue, rows } };
+      });
+    } else if (inp.type === 'checklist') {
+      const lines = exampleText
+        .split('\n')
+        .map((l) => l.replace(/^[-*•\d.)\s]+/, '').trim())
+        .filter((l) => l && !/^example items:?$/i.test(l));
+      if (lines.length === 0) return;
+      updateInput(inp.id, (curr) => ({
+        ...curr,
+        checklistValue: [
+          ...(curr.checklistValue ?? []).filter((it) => it.text.trim() !== ''),
+          ...lines.map((text, idx) => ({
+            id: `cli-ex-${Date.now()}-${idx}`,
+            text,
+            done: false,
+          })),
+        ],
+      }));
+    }
+    setOpenExampleIds((prev) => ({ ...prev, [inp.id]: false }));
+  };
 
   const filledCount = inputs.filter(isStepInputFilled).length;
 
@@ -184,13 +234,17 @@ export function StepDeliverablesPanel({
         {inputs.map((inp) => {
           const filled = isStepInputFilled(inp);
           const safeLink = inp.linkUrl ? sanitizeExternalUrl(inp.linkUrl) : '';
+          const exampleText = step ? inferInputExample(inp, step, goal) : inp.example?.trim() || '';
+          const showExample = Boolean(openExampleIds[inp.id]);
+          const canApplyStarter =
+            inp.type === 'text' || inp.type === 'table' || inp.type === 'checklist';
 
           return (
             <div
               key={inp.id}
               className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 p-3.5 space-y-2.5"
             >
-              {/* Card Header: editable title + type icon + remove */}
+              {/* Card Header: editable title + example toggle + remove */}
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0 flex-1">
                   <span
@@ -212,21 +266,60 @@ export function StepDeliverablesPanel({
                     className="flex-1 min-w-0 bg-transparent text-xs font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:underline decoration-slate-300 dark:decoration-slate-600"
                   />
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleRemoveInput(inp.id)}
-                  title="Remove input section"
-                  aria-label={`Remove ${inp.label}`}
-                  className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer shrink-0"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  {exampleText && (
+                    <button
+                      type="button"
+                      onClick={() => toggleExample(inp.id)}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                        showExample
+                          ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300'
+                          : 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40'
+                      }`}
+                    >
+                      <Lightbulb className="w-3 h-3" />
+                      <span>{showExample ? 'Hide example' : 'Show example'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveInput(inp.id)}
+                    title="Remove input section"
+                    aria-label={`Remove ${inp.label}`}
+                    className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
 
               {inp.prompt && (
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
                   {inp.prompt}
                 </p>
+              )}
+
+              {showExample && exampleText && (
+                <div className="rounded-lg border border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/60 dark:bg-indigo-950/30 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                      <Sparkles className="w-3 h-3" />
+                      <span>Sample Example</span>
+                    </span>
+                    {canApplyStarter && (
+                      <button
+                        type="button"
+                        onClick={() => handleUseStarter(inp, exampleText)}
+                        className="px-2 py-0.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-medium cursor-pointer transition-colors"
+                      >
+                        {inp.type === 'table' ? 'Add sample row' : 'Use as starter'}
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-line leading-relaxed">
+                    {exampleText}
+                  </p>
+                </div>
               )}
 
               {/* TEXT */}
