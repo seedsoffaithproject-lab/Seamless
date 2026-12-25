@@ -3,6 +3,8 @@ import type {
   CoachSession,
   CoachSource,
   CoachStep,
+  CoachStepInput,
+  CoachStepInputType,
   CrossProjectConflict,
   PreMortemRisk,
   Project,
@@ -11,6 +13,7 @@ import type {
   TaskPriority,
   TaskRecommendation,
 } from '../types/project';
+import { createEmptyStepInput, inferStepInputs } from '../utils/coachInputs';
 import { sanitizeExternalUrl } from '../utils/dateAndExport';
 
 const GEMINI_API_URL =
@@ -929,8 +932,14 @@ export async function runAiWebCoach(params: {
   category: ProjectCategory;
   depth: CoachDepth;
   project?: Project | null;
+  inputs?: {
+    objectiveStatement?: string;
+    measurableOutcomes?: string;
+    nonGoals?: string;
+    constraints?: string;
+  };
 }): Promise<CoachSession> {
-  const { goal, category, depth, project } = params;
+  const { goal, category, depth, project, inputs } = params;
   const todayIso = new Date().toISOString().slice(0, 10);
   const stepCountGuide =
     depth === 'quick' ? '4 to 5 concise steps' : depth === 'deep' ? '7 to 9 detailed steps' : '5 to 7 practical steps';
@@ -939,6 +948,14 @@ export async function runAiWebCoach(params: {
     ? `\nExisting Project Context:\n- Title: ${project.title}\n- Category: ${project.category}\n- Status: ${project.status}\n- Existing tasks (${project.tasks.length}): ${project.tasks.slice(0, 12).map((t) => t.title).join('; ') || 'none yet'}\n- Notes excerpt: ${(project.notesContent || '').slice(0, 350)}\n`
     : '';
 
+  const briefParts = [
+    inputs?.objectiveStatement?.trim() ? `- Objective Statement: ${inputs.objectiveStatement.trim()}` : '',
+    inputs?.measurableOutcomes?.trim() ? `- Measurable Outcomes: ${inputs.measurableOutcomes.trim()}` : '',
+    inputs?.nonGoals?.trim() ? `- Non-Goals (out of scope): ${inputs.nonGoals.trim()}` : '',
+    inputs?.constraints?.trim() ? `- Constraints & Notes: ${inputs.constraints.trim()}` : '',
+  ].filter(Boolean);
+  const briefContextBlock = briefParts.length > 0 ? `\nUser Planning Brief:\n${briefParts.join('\n')}\n` : '';
+
   const prompt = `You are a practical, research-backed Step-by-Step Coach inside seamless.
 Today's date is ${todayIso}.
 
@@ -946,7 +963,7 @@ Use Google Search to find current, real-world best practices, common frameworks,
 
 User Goal: "${goal.trim()}"
 Category: ${category}
-Detail Depth: ${depth} (${stepCountGuide})${projectContextBlock}
+Detail Depth: ${depth} (${stepCountGuide})${projectContextBlock}${briefContextBlock}
 
 Respond ONLY with a valid JSON object (no extra commentary before or after) matching this exact shape:
 {
@@ -963,11 +980,20 @@ Respond ONLY with a valid JSON object (no extra commentary before or after) matc
       "pitfall": "One common mistake to avoid on this step.",
       "estimatedTime": "e.g. 30m, 1.5h, 3h",
       "priority": "Low | Medium | High | Urgent",
-      "suggestedDueDays": 2
+      "suggestedDueDays": 2,
+      "inputs": [
+        {
+          "type": "text | table | image | link | checklist",
+          "label": "Short deliverable label (e.g. Objective Statement, Budget Breakdown Table, Moodboard Image)",
+          "prompt": "1 concise sentence explaining what the user should fill in or upload",
+          "columns": ["Optional 2-5 column headers ONLY when type is table, e.g. Item, Owner, Cost, Status"]
+        }
+      ]
     }
   ]
 }
 
+For each step, include 1 to 3 matching "inputs" matched directly to what the step asks the user to create (e.g. "text" for an objective statement/draft/summary/criteria, "table" for a schedule/budget/comparison/vendor list/roster, "image" for a mockup/logo/moodboard/photo/diagram, "link" for a doc/deck/repo/website URL, "checklist" for a custom deliverable list).
 Make sure steps are ordered chronologically with increasing suggestedDueDays integers starting from 1.`;
 
   const { text, sources, searchQueries } = await callGeminiWithSearch(prompt);
@@ -988,26 +1014,56 @@ Make sure steps are ordered chronologically with increasing suggestedDueDays int
       ? parsed.watchOuts.filter((x): x is string => typeof x === 'string' && x.trim() !== '').slice(0, 5)
       : [];
 
+    const validInputTypes = new Set<CoachStepInputType>(['text', 'table', 'image', 'link', 'checklist']);
     const rawSteps = Array.isArray(parsed.steps) ? parsed.steps : [];
     steps = rawSteps
       .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
-      .map((s, idx) => ({
-        id: `coach-step-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
-        title: String(s.title || `Step ${idx + 1}`).trim(),
-        phase: typeof s.phase === 'string' && s.phase.trim() ? s.phase.trim() : undefined,
-        summary: String(s.summary || '').trim(),
-        checklist: Array.isArray(s.checklist)
-          ? s.checklist.filter((c): c is string => typeof c === 'string' && c.trim() !== '')
-          : [],
-        checkedItems: [],
-        proTip: typeof s.proTip === 'string' ? s.proTip.trim() : '',
-        pitfall: typeof s.pitfall === 'string' && s.pitfall.trim() ? s.pitfall.trim() : undefined,
-        estimatedTime: typeof s.estimatedTime === 'string' ? s.estimatedTime.trim() : '1h',
-        priority: normalizeCoachPriority(s.priority),
-        suggestedDueDays: Math.max(1, Math.round(Number(s.suggestedDueDays) || (idx + 1) * 2)),
-        completed: false,
-        followUps: [],
-      }));
+      .map((s, idx) => {
+        const stepId = `coach-step-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`;
+        const rawInputs = Array.isArray(s.inputs) ? s.inputs : [];
+        const normalizedInputs: CoachStepInput[] = rawInputs
+          .filter((inp): inp is Record<string, unknown> => Boolean(inp && typeof inp === 'object'))
+          .slice(0, 4)
+          .map((inp, inpIdx) => {
+            const rawType = typeof inp.type === 'string' ? inp.type.trim().toLowerCase() : 'text';
+            const inputType: CoachStepInputType = validInputTypes.has(rawType as CoachStepInputType)
+              ? (rawType as CoachStepInputType)
+              : 'text';
+            const label = typeof inp.label === 'string' && inp.label.trim() ? inp.label.trim() : '';
+            const promptText = typeof inp.prompt === 'string' ? inp.prompt.trim() : undefined;
+            const columns = Array.isArray(inp.columns)
+              ? inp.columns.filter((c): c is string => typeof c === 'string' && c.trim() !== '')
+              : undefined;
+            return createEmptyStepInput(inputType, label, {
+              id: `${stepId}-in-${inpIdx}`,
+              prompt: promptText,
+              columns,
+            });
+          });
+
+        const baseStep: CoachStep = {
+          id: stepId,
+          title: String(s.title || `Step ${idx + 1}`).trim(),
+          phase: typeof s.phase === 'string' && s.phase.trim() ? s.phase.trim() : undefined,
+          summary: String(s.summary || '').trim(),
+          checklist: Array.isArray(s.checklist)
+            ? s.checklist.filter((c): c is string => typeof c === 'string' && c.trim() !== '')
+            : [],
+          checkedItems: [],
+          proTip: typeof s.proTip === 'string' ? s.proTip.trim() : '',
+          pitfall: typeof s.pitfall === 'string' && s.pitfall.trim() ? s.pitfall.trim() : undefined,
+          estimatedTime: typeof s.estimatedTime === 'string' ? s.estimatedTime.trim() : '1h',
+          priority: normalizeCoachPriority(s.priority),
+          suggestedDueDays: Math.max(1, Math.round(Number(s.suggestedDueDays) || (idx + 1) * 2)),
+          completed: false,
+          followUps: [],
+        };
+
+        return {
+          ...baseStep,
+          inputs: normalizedInputs.length > 0 ? normalizedInputs : inferStepInputs(baseStep),
+        };
+      });
   }
 
   if (steps.length === 0) {

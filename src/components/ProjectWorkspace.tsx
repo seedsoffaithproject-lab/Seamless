@@ -97,7 +97,7 @@ interface ProjectWorkspaceProps {
   onDeleteTask: (projectId: string, task: ProjectTask) => void;
   onSaveAsTemplate: (project: Project) => void;
   onOpenCommandPalette: () => void;
-  onCreateCoachSession: (session: CoachSession) => void;
+  onCreateCoachSession: (session: CoachSession, autoCreateCategory?: ProjectCategory) => void;
   onUpdateCoachSession: (updated: CoachSession) => void;
   onDeleteCoachSession: (sessionId: string) => void;
   onCreateProjectFromCoach: (session: CoachSession, targetCategory?: ProjectCategory) => void;

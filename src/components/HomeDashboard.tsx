@@ -87,6 +87,7 @@ import type {
   ProjectSharingSettings,
   ProjectTemplate,
   ShareRole,
+  TaskPriority,
   TaskRecommendation,
   TeamMember,
   TrashEntry,
@@ -149,11 +150,12 @@ interface HomeDashboardProps {
   onDeleteTemplate: (templateId: string) => void;
   onToggleTaskDone: (projectId: string, taskId: string) => void;
   onRescheduleTask: (projectId: string, taskId: string, newDueDate: string) => void;
+  onQuickAddTask?: (projectId: string, title: string, priority: TaskPriority, dueDate: string) => void;
   onRestoreTrash: (trashId: string) => void;
   onPermanentDeleteTrash: (trashId: string) => void;
   onEmptyTrash: () => void;
   onSelectCoachSessionId: (id: string | null) => void;
-  onCreateCoachSession: (session: CoachSession) => void;
+  onCreateCoachSession: (session: CoachSession, autoCreateCategory?: ProjectCategory) => void;
   onUpdateCoachSession: (updated: CoachSession) => void;
   onDeleteCoachSession: (sessionId: string) => void;
   onCreateProjectFromCoach: (session: CoachSession, targetCategory?: ProjectCategory) => void;
@@ -236,6 +238,7 @@ export function HomeDashboard({
   onDeleteTemplate,
   onToggleTaskDone,
   onRescheduleTask,
+  onQuickAddTask,
   onRestoreTrash,
   onPermanentDeleteTrash,
   onEmptyTrash,
@@ -1052,6 +1055,7 @@ export function HomeDashboard({
             projects={projects}
             onOpenProject={onOpenProject}
             onToggleTaskDone={onToggleTaskDone}
+            onQuickAddTask={onQuickAddTask}
           />
         ) : activeView === 'brainstorm' ? (
           <BrainstormView
@@ -1079,6 +1083,7 @@ export function HomeDashboard({
             onAddStepsToProject={onAddCoachStepsToProject}
             onSavePlaybook={onSavePlaybook}
             onDeleteCustomPlaybook={onDeleteCustomPlaybook}
+            onOpenProject={onOpenProject}
           />
         ) : activeView === 'templates' ? (
           <TemplatesView

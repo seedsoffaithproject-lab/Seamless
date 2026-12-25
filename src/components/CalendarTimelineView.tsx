@@ -1,11 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowRight,
   Calendar as CalendarIcon,
+  Check,
   ChevronLeft,
   ChevronRight,
   Download,
   Flag,
+  Plus,
 } from 'lucide-react';
 import { CATEGORY_META } from '../constants/categories';
 import {
@@ -16,13 +18,14 @@ import {
   isOverdue,
   toLocalDateIso,
 } from '../utils/dateAndExport';
-import type { Project, ProjectCategory } from '../types/project';
+import type { Project, ProjectCategory, TaskPriority } from '../types/project';
 import { CategoryIcon } from './CategoryIcon';
 
 interface CalendarTimelineViewProps {
   projects: Project[];
   onOpenProject: (projectId: string) => void;
   onToggleTaskDone: (projectId: string, taskId: string) => void;
+  onQuickAddTask?: (projectId: string, title: string, priority: TaskPriority, dueDate: string) => void;
 }
 
 interface CalendarEntry {
@@ -35,15 +38,18 @@ interface CalendarEntry {
   category: ProjectCategory;
   priority?: string;
   overdue: boolean;
+  completed?: boolean;
   taskId?: string;
 }
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const PRIORITIES: TaskPriority[] = ['Low', 'Medium', 'High', 'Urgent'];
 
 export function CalendarTimelineView({
   projects,
   onOpenProject,
   onToggleTaskDone,
+  onQuickAddTask,
 }: CalendarTimelineViewProps) {
   const todayIso = toLocalDateIso();
   const [viewMonth, setViewMonth] = useState(() => {
@@ -52,12 +58,18 @@ export function CalendarTimelineView({
   });
   const [selectedDayIso, setSelectedDayIso] = useState<string>(todayIso);
   const [includeTasks, setIncludeTasks] = useState(true);
+  const [showCompleted, setShowCompleted] = useState(false);
   const [exportNote, setExportNote] = useState<string | null>(null);
+  const [quickTitle, setQuickTitle] = useState('');
+  const [quickPriority, setQuickPriority] = useState<TaskPriority>('Medium');
+  const [quickProjectId, setQuickProjectId] = useState<string>(
+    () => projects.find((p) => p.status !== 'Completed')?.id || projects[0]?.id || '',
+  );
 
   const entries = useMemo(() => {
     const list: CalendarEntry[] = [];
     for (const p of projects) {
-      if (p.status === 'Completed') continue;
+      if (!showCompleted && p.status === 'Completed') continue;
       const targetIso = getProjectTargetDateIso(p);
       if (targetIso) {
         list.push({
@@ -68,12 +80,13 @@ export function CalendarTimelineView({
           projectId: p.id,
           projectTitle: p.title,
           category: p.category,
-          overdue: isOverdue(targetIso, todayIso),
+          completed: p.status === 'Completed',
+          overdue: p.status !== 'Completed' && isOverdue(targetIso, todayIso),
         });
       }
       if (includeTasks) {
         for (const t of p.tasks) {
-          if (t.status === 'done') continue;
+          if (!showCompleted && t.status === 'done') continue;
           const tIso = extractDateIso(t.dueDate);
           if (tIso) {
             list.push({
@@ -85,7 +98,8 @@ export function CalendarTimelineView({
               projectTitle: p.title,
               category: p.category,
               priority: t.priority,
-              overdue: isOverdue(tIso, todayIso),
+              completed: t.status === 'done',
+              overdue: t.status !== 'done' && isOverdue(tIso, todayIso),
               taskId: t.id,
             });
           }
@@ -97,7 +111,20 @@ export function CalendarTimelineView({
       if (a.kind !== b.kind) return a.kind === 'milestone' ? -1 : 1;
       return a.title.localeCompare(b.title);
     });
-  }, [projects, includeTasks, todayIso]);
+  }, [projects, includeTasks, showCompleted, todayIso]);
+
+  const handleQuickAddSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!onQuickAddTask) return;
+    const trimmed = quickTitle.trim();
+    const targetPid =
+      projects.some((p) => p.id === quickProjectId)
+        ? quickProjectId
+        : projects.find((p) => p.status !== 'Completed')?.id || projects[0]?.id || '';
+    if (!trimmed || !targetPid) return;
+    onQuickAddTask(targetPid, trimmed, quickPriority, selectedDayIso);
+    setQuickTitle('');
+  };
 
   const entriesByDate = useMemo(() => {
     const map = new Map<string, CalendarEntry[]>();
@@ -177,6 +204,16 @@ export function CalendarTimelineView({
               className="rounded border-slate-300"
             />
             <span>Show task due dates</span>
+          </label>
+
+          <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={showCompleted}
+              onChange={(e) => setShowCompleted(e.target.checked)}
+              className="rounded border-slate-300"
+            />
+            <span>Show completed</span>
           </label>
 
           <button
@@ -357,14 +394,26 @@ export function CalendarTimelineView({
                           <button
                             type="button"
                             onClick={() => onToggleTaskDone(item.projectId, item.taskId!)}
-                            aria-label={`Complete "${item.title}"`}
-                            className="mt-0.5 w-4 h-4 rounded border border-slate-300 dark:border-slate-600 hover:border-emerald-500 shrink-0 cursor-pointer"
-                          />
+                            aria-label={item.completed ? `Reopen "${item.title}"` : `Complete "${item.title}"`}
+                            className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 cursor-pointer ${
+                              item.completed
+                                ? 'border-emerald-500 bg-emerald-500 text-white'
+                                : 'border-slate-300 dark:border-slate-600 hover:border-emerald-500'
+                            }`}
+                          >
+                            {item.completed && <Check className="w-3 h-3" />}
+                          </button>
                         ) : (
                           <Flag className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${meta.textAccent}`} />
                         )}
                         <div className="min-w-0">
-                          <p className="text-xs font-medium text-slate-900 dark:text-slate-100 leading-snug">
+                          <p
+                            className={`text-xs font-medium leading-snug ${
+                              item.completed
+                                ? 'line-through text-slate-400 dark:text-slate-500'
+                                : 'text-slate-900 dark:text-slate-100'
+                            }`}
+                          >
                             {item.title}
                           </p>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
@@ -384,6 +433,59 @@ export function CalendarTimelineView({
                   );
                 })}
               </div>
+            )}
+
+            {onQuickAddTask && projects.length > 0 && (
+              <form
+                onSubmit={handleQuickAddSubmit}
+                className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2"
+              >
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Quick-add task on {formatShortDate(selectedDayIso)}
+                </p>
+                <input
+                  type="text"
+                  value={quickTitle}
+                  onChange={(e) => setQuickTitle(e.target.value)}
+                  placeholder="Task title..."
+                  aria-label="New task title for selected date"
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/10"
+                />
+                <div className="flex items-center gap-1.5">
+                  <select
+                    aria-label="Target project"
+                    value={projects.some((p) => p.id === quickProjectId) ? quickProjectId : projects[0]?.id || ''}
+                    onChange={(e) => setQuickProjectId(e.target.value)}
+                    className="flex-1 min-w-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-[11px] text-slate-800 dark:text-slate-200"
+                  >
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.title}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Task priority"
+                    value={quickPriority}
+                    onChange={(e) => setQuickPriority(e.target.value as TaskPriority)}
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-[11px] text-slate-800 dark:text-slate-200"
+                  >
+                    {PRIORITIES.map((pr) => (
+                      <option key={pr} value={pr}>
+                        {pr}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={!quickTitle.trim()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-white bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Add</span>
+                  </button>
+                </div>
+              </form>
             )}
           </section>
 

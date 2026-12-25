@@ -145,6 +145,7 @@ export interface ProjectTask {
   status: TaskStatus;
   createdAt?: string;
   subtasks?: Subtask[];
+  coachStepId?: string;
 }
 
 export interface PreMortemRisk {
@@ -440,6 +441,39 @@ export interface CoachFollowUp {
   createdAt: string;
 }
 
+export interface CoachBriefInputs {
+  objectiveStatement: string;
+  measurableOutcomes: string;
+  nonGoals: string;
+  constraints?: string;
+}
+
+export type CoachStepInputType = 'text' | 'table' | 'image' | 'link' | 'checklist';
+
+export interface CoachStepInputTable {
+  columns: string[];
+  rows: string[][];
+}
+
+export interface CoachStepInputImage {
+  dataUrl: string;
+  caption?: string;
+  fileName?: string;
+}
+
+export interface CoachStepInput {
+  id: string;
+  type: CoachStepInputType;
+  label: string;
+  prompt?: string;
+  textValue?: string;
+  tableValue?: CoachStepInputTable;
+  imageValue?: CoachStepInputImage;
+  linkUrl?: string;
+  linkLabel?: string;
+  checklistValue?: Array<{ id: string; text: string; done: boolean }>;
+}
+
 export interface CoachStep {
   id: string;
   title: string;
@@ -453,6 +487,8 @@ export interface CoachStep {
   priority: TaskPriority;
   suggestedDueDays?: number;
   completed: boolean;
+  notes?: string;
+  inputs?: CoachStepInput[];
   followUps?: CoachFollowUp[];
 }
 
@@ -469,6 +505,7 @@ export interface CoachSession {
   searchQueries: string[];
   currentStepIndex: number;
   linkedProjectId?: string;
+  inputs?: CoachBriefInputs;
   createdAt: string;
   updatedAt: string;
   playbookTitle?: string;

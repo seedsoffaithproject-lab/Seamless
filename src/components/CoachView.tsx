@@ -23,6 +23,7 @@ import {
 } from '../data/coachPlaybooks';
 import { runAiWebCoach } from '../services/geminiClient';
 import type {
+  CoachBriefInputs,
   CoachDepth,
   CoachMode,
   CoachSession,
@@ -32,7 +33,9 @@ import type {
   Project,
   ProjectCategory,
 } from '../types/project';
+import { EMPTY_COACH_INPUTS, hasAnyCoachInputs } from '../utils/coachSync';
 import { CategoryIcon } from './CategoryIcon';
+import { CoachInputsPanel } from './CoachInputsPanel';
 import { CoachWalkthrough } from './CoachWalkthrough';
 
 interface CoachViewProps {
@@ -42,7 +45,7 @@ interface CoachViewProps {
   embeddedProject?: Project | null;
   activeSessionId: string | null;
   onSelectSessionId: (id: string | null) => void;
-  onCreateSession: (session: CoachSession) => void;
+  onCreateSession: (session: CoachSession, autoCreateCategory?: ProjectCategory) => void;
   onUpdateSession: (updated: CoachSession) => void;
   onDeleteSession: (sessionId: string) => void;
   onCreateProjectFromSession: (session: CoachSession, targetCategory?: ProjectCategory) => void;
@@ -54,6 +57,7 @@ interface CoachViewProps {
   ) => void;
   onSavePlaybook: (playbook: OfflinePlaybook) => void;
   onDeleteCustomPlaybook: (playbookId: string) => void;
+  onOpenProject?: (projectId: string) => void;
 }
 
 const SAMPLE_GOALS = [
@@ -90,11 +94,12 @@ export function CoachView({
   onAddStepsToProject,
   onSavePlaybook,
   onDeleteCustomPlaybook,
+  onOpenProject,
 }: CoachViewProps) {
   const [mode, setMode] = useState<CoachMode>('ai');
   const [offlineTab, setOfflineTab] = useState<'wizard' | 'playbooks'>('wizard');
 
-  // Shared goal input so switching modes keeps what the user typed
+  // Shared goal & planning brief inputs so switching between AI and Offline keeps what the user typed
   const [goalInput, setGoalInput] = useState(
     embeddedProject ? `Plan next steps for: ${embeddedProject.title}` : '',
   );
@@ -103,6 +108,9 @@ export function CoachView({
   );
   const [depth, setDepth] = useState<CoachDepth>('balanced');
   const [timeframe, setTimeframe] = useState<OfflineTimeframe>('two_weeks');
+  const [briefInputs, setBriefInputs] = useState<CoachBriefInputs>({ ...EMPTY_COACH_INPUTS });
+  const [showBriefInputs, setShowBriefInputs] = useState(false);
+  const [autoCreateInDashboard, setAutoCreateInDashboard] = useState(false);
 
   // AI Coach state
   const [isResearching, setIsResearching] = useState(false);
@@ -157,9 +165,17 @@ export function CoachView({
         category,
         depth,
         project: embeddedProject ?? null,
+        inputs: hasAnyCoachInputs(briefInputs) ? briefInputs : undefined,
       });
-      onCreateSession(session);
-      onSelectSessionId(session.id);
+      const enriched: CoachSession = {
+        ...session,
+        inputs: hasAnyCoachInputs(briefInputs) ? { ...briefInputs } : undefined,
+      };
+      onCreateSession(
+        enriched,
+        !embeddedProject && autoCreateInDashboard ? category : undefined,
+      );
+      onSelectSessionId(enriched.id);
     } catch (err: unknown) {
       setAiError(
         err instanceof Error
@@ -175,24 +191,38 @@ export function CoachView({
     e.preventDefault();
     const trimmed = goalInput.trim();
     if (!trimmed) return;
-    const session = buildGuidedOfflineSession({
+    const baseSession = buildGuidedOfflineSession({
       goal: trimmed,
       category,
       timeframe,
       depth,
       linkedProjectId: embeddedProject?.id,
     });
-    onCreateSession(session);
+    const session: CoachSession = {
+      ...baseSession,
+      inputs: hasAnyCoachInputs(briefInputs) ? { ...briefInputs } : undefined,
+    };
+    onCreateSession(
+      session,
+      !embeddedProject && autoCreateInDashboard ? category : undefined,
+    );
     onSelectSessionId(session.id);
   };
 
   const handleStartPlaybook = (pb: OfflinePlaybook) => {
-    const session = createSessionFromPlaybook(
+    const baseSession = createSessionFromPlaybook(
       pb,
       goalInput.trim() || pb.title,
       embeddedProject?.id,
     );
-    onCreateSession(session);
+    const session: CoachSession = {
+      ...baseSession,
+      inputs: hasAnyCoachInputs(briefInputs) ? { ...briefInputs } : undefined,
+    };
+    onCreateSession(
+      session,
+      !embeddedProject && autoCreateInDashboard ? pb.category : undefined,
+    );
     onSelectSessionId(session.id);
   };
 
@@ -254,6 +284,7 @@ export function CoachView({
         onAddStepsToProject={onAddStepsToProject}
         onSaveAsPlaybook={handleSaveSessionAsPlaybook}
         onSwitchToAiForStep={handleSwitchToAiForStep}
+        onOpenProject={onOpenProject}
       />
     );
   }
@@ -345,6 +376,42 @@ export function CoachView({
                   </button>
                 ))}
               </div>
+            </div>
+
+            {/* Optional Tabbed Planning Brief Inputs (AI Coach) */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowBriefInputs((prev) => !prev)}
+                  className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                >
+                  {showBriefInputs
+                    ? 'Hide Planning Brief tabs'
+                    : hasAnyCoachInputs(briefInputs)
+                      ? 'Edit Planning Brief (Objective, Outcomes, Non-Goals)'
+                      : '+ Add Planning Brief (Objective, Outcomes, Non-Goals)'}
+                </button>
+                {!embeddedProject && (
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoCreateInDashboard}
+                      onChange={(e) => setAutoCreateInDashboard(e.target.checked)}
+                      className="rounded border-slate-300 dark:border-slate-600"
+                    />
+                    <span>Automatically create &amp; link in Projects dashboard</span>
+                  </label>
+                )}
+              </div>
+              {showBriefInputs && (
+                <CoachInputsPanel
+                  value={briefInputs}
+                  onChange={setBriefInputs}
+                  accent="indigo"
+                  compact
+                />
+              )}
             </div>
 
             <div className="flex flex-wrap items-end justify-between gap-4 pt-1">
@@ -477,6 +544,42 @@ export function CoachView({
                     placeholder="e.g., Host a neighborhood workshop, finish my tax paperwork, learn Spanish basics..."
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:bg-white dark:focus:bg-slate-900"
                   />
+                </div>
+
+                {/* Optional Tabbed Planning Brief Inputs (Offline Coach) */}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowBriefInputs((prev) => !prev)}
+                      className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                    >
+                      {showBriefInputs
+                        ? 'Hide Planning Brief tabs'
+                        : hasAnyCoachInputs(briefInputs)
+                          ? 'Edit Planning Brief (Objective, Outcomes, Non-Goals)'
+                          : '+ Add Planning Brief (Objective, Outcomes, Non-Goals)'}
+                    </button>
+                    {!embeddedProject && (
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={autoCreateInDashboard}
+                          onChange={(e) => setAutoCreateInDashboard(e.target.checked)}
+                          className="rounded border-slate-300 dark:border-slate-600"
+                        />
+                        <span>Automatically create &amp; link in Projects dashboard</span>
+                      </label>
+                    )}
+                  </div>
+                  {showBriefInputs && (
+                    <CoachInputsPanel
+                      value={briefInputs}
+                      onChange={setBriefInputs}
+                      accent="emerald"
+                      compact
+                    />
+                  )}
                 </div>
 
                 {suggestedPlaybooks.length > 0 && (
@@ -791,30 +894,57 @@ export function CoachView({
                         style={{ width: `${pct}%` }}
                       />
                     </div>
-                    {!embeddedProject && (
-                      <div
-                        className="pt-2 flex items-center justify-between gap-2"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
-                          Turn into:
-                        </span>
-                        <div className="flex flex-wrap items-center justify-end gap-1">
-                          {CATEGORIES.map((cat) => (
-                            <button
-                              key={cat}
-                              type="button"
-                              onClick={() => onCreateProjectFromSession(session, cat)}
-                              title={`Create new ${cat} from this Coach plan`}
-                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-[10px] font-medium text-slate-600 dark:text-slate-300 hover:border-slate-400 dark:hover:border-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
-                            >
-                              <FolderPlus className="w-2.5 h-2.5" />
-                              <span>{cat}</span>
-                            </button>
-                          ))}
+                    {!embeddedProject && (() => {
+                      const linked = session.linkedProjectId
+                        ? projects.find((p) => p.id === session.linkedProjectId)
+                        : null;
+                      if (linked) {
+                        return (
+                          <div
+                            className="pt-2 flex items-center justify-between gap-2 text-[11px]"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 min-w-0 truncate">
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              <span className="truncate">Linked: {linked.title}</span>
+                            </span>
+                            {onOpenProject && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenProject(linked.id)}
+                                className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline shrink-0 cursor-pointer"
+                              >
+                                Open
+                              </button>
+                            )}
+                          </div>
+                        );
+                      }
+                      return (
+                        <div
+                          className="pt-2 flex items-center justify-between gap-2"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                            Turn into:
+                          </span>
+                          <div className="flex flex-wrap items-center justify-end gap-1">
+                            {CATEGORIES.map((cat) => (
+                              <button
+                                key={cat}
+                                type="button"
+                                onClick={() => onCreateProjectFromSession(session, cat)}
+                                title={`Create & link new ${cat} from this Coach plan`}
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-[10px] font-medium text-slate-600 dark:text-slate-300 hover:border-slate-400 dark:hover:border-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+                              >
+                                <FolderPlus className="w-2.5 h-2.5" />
+                                <span>{cat}</span>
+                              </button>
+                            ))}
+                          </div>
                         </div>
-                      </div>
-                    )}
+                      );
+                    })()}
                   </div>
                 </div>
               );

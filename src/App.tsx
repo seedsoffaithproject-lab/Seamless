@@ -33,6 +33,11 @@ import {
   duplicateProject,
 } from './constants/categories';
 import { SAMPLE_PROJECTS } from './data/sampleProjects';
+import {
+  formatCoachBriefBlock,
+  formatCoachStepNotes,
+  syncSessionToLinkedProject,
+} from './utils/coachSync';
 import { addDaysIso, sanitizeExternalUrl, toLocalDateIso } from './utils/dateAndExport';
 import {
   normalizeFolderSharing,
@@ -52,6 +57,7 @@ import type {
   ProjectCategory,
   ProjectFolder,
   ProjectLink,
+  ProjectPresetDetails,
   ProjectSharingSettings,
   ProjectTask,
   ProjectTemplate,
@@ -1093,42 +1099,11 @@ export default function App() {
     markProjectDirty(projectId);
   };
 
-  const handleCreateCoachSession = (session: CoachSession) => {
-    setCoachSessions((prev) => [session, ...prev]);
-  };
-
-  const handleUpdateCoachSession = (updated: CoachSession) => {
-    setCoachSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
-  };
-
-  const handleDeleteCoachSession = (sessionId: string) => {
-    setCoachSessions((prev) => prev.filter((s) => s.id !== sessionId));
-    if (activeCoachSessionId === sessionId) {
-      setActiveCoachSessionId(null);
-    }
-    showToast('Coach plan deleted.');
-  };
-
-  const handleSaveCustomPlaybook = (playbook: OfflinePlaybook) => {
-    setCustomPlaybooks((prev) => [playbook, ...prev]);
-    showToast(`Saved "${playbook.title}" to offline playbooks.`);
-  };
-
-  const handleDeleteCustomPlaybook = (playbookId: string) => {
-    setCustomPlaybooks((prev) => prev.filter((pb) => pb.id !== playbookId));
-    showToast('Saved playbook deleted.');
-  };
-
   const coachStepToTask = (step: CoachStep, idx: number, baseIsoDate: string): ProjectTask => {
     const dueDate =
       typeof step.suggestedDueDays === 'number'
         ? addDaysIso(baseIsoDate, Math.max(0, step.suggestedDueDays))
         : '';
-    const notesLines = [
-      step.summary,
-      step.proTip ? `Tip: ${step.proTip}` : '',
-      step.pitfall ? `Watch out: ${step.pitfall}` : '',
-    ].filter(Boolean);
 
     return {
       id: `task-coach-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1136,9 +1111,10 @@ export default function App() {
       dueDate,
       priority: step.priority,
       estimatedTime: step.estimatedTime,
-      notes: notesLines.join('\n\n'),
+      notes: formatCoachStepNotes(step),
       status: step.completed ? 'done' : 'todo',
       createdAt: new Date().toISOString(),
+      coachStepId: step.id,
       subtasks: step.checklist.map((item, subIdx) => ({
         id: `sub-coach-${Date.now()}-${idx}-${subIdx}`,
         title: item,
@@ -1163,9 +1139,10 @@ export default function App() {
     return result;
   };
 
-  const handleCreateProjectFromCoach = (
+  const createLinkedProjectFromSession = (
     session: CoachSession,
     targetCategory?: ProjectCategory,
+    openAfterCreate = true,
   ) => {
     const category = targetCategory ?? session.category;
     const nowIso = new Date().toISOString();
@@ -1173,15 +1150,19 @@ export default function App() {
     const defaultFolder =
       selectedFolderId !== 'ALL' && selectedFolderId !== 'UNFILED' ? selectedFolderId : null;
 
-    const notesParts = [
-      session.summary,
-      session.keyTakeaways.length > 0
-        ? `\nKey Best Practices:\n${session.keyTakeaways.map((t) => `- ${t}`).join('\n')}`
-        : '',
-      session.watchOuts.length > 0
-        ? `\nWatch-Outs:\n${session.watchOuts.map((w) => `- ${w}`).join('\n')}`
-        : '',
-    ].filter(Boolean);
+    let presetDetails = createDefaultPresetDetails(category);
+    if (category === 'Project' && session.inputs) {
+      const pd = presetDetails as ProjectPresetDetails;
+      presetDetails = {
+        ...pd,
+        ...(session.inputs.objectiveStatement?.trim()
+          ? { objectiveScopeSummary: session.inputs.objectiveStatement.trim() }
+          : {}),
+        ...(session.inputs.measurableOutcomes?.trim()
+          ? { primarySuccessMetric: session.inputs.measurableOutcomes.trim() }
+          : {}),
+      };
+    }
 
     const newProject: Project = {
       id: `proj-coach-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1189,23 +1170,82 @@ export default function App() {
       category,
       status: 'Planning',
       folderId: defaultFolder,
-      presetDetails: createDefaultPresetDetails(category),
+      presetDetails,
       budget: createDefaultBudget(false, 0),
       supplies: createDefaultSupplies(false),
       files: [],
       tasks: session.steps.map((s, idx) => coachStepToTask(s, idx, todayIso)),
-      notesContent: notesParts.join('\n'),
+      notesContent: formatCoachBriefBlock(session),
       links: coachSourcesToLinks(session.sources),
       createdAt: nowIso,
       updatedAt: nowIso,
     };
 
     setProjects((prev) => [newProject, ...prev]);
+    setCoachSessions((prev) =>
+      prev.map((s) =>
+        s.id === session.id ? { ...s, linkedProjectId: newProject.id, updatedAt: nowIso } : s,
+      ),
+    );
     markProjectDirty(newProject.id);
-    setActiveCoachSessionId(null);
-    setDashboardView('projects');
-    setActiveProjectId(newProject.id);
-    showToast(`Created ${category.toLowerCase()} "${newProject.title}" from Coach plan.`);
+
+    if (openAfterCreate) {
+      setActiveCoachSessionId(null);
+      setDashboardView('projects');
+      setActiveProjectId(newProject.id);
+      showToast(`Created & linked ${category.toLowerCase()} "${newProject.title}".`);
+    } else {
+      showToast(`Coach plan created & linked in Projects dashboard.`);
+    }
+  };
+
+  const handleCreateCoachSession = (
+    session: CoachSession,
+    autoCreateCategory?: ProjectCategory,
+  ) => {
+    setCoachSessions((prev) => [session, ...prev]);
+    if (autoCreateCategory) {
+      createLinkedProjectFromSession(session, autoCreateCategory, false);
+    }
+  };
+
+  const handleUpdateCoachSession = (updated: CoachSession) => {
+    setCoachSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+    if (updated.linkedProjectId) {
+      const targetId = updated.linkedProjectId;
+      setProjects((prev) => {
+        if (!prev.some((p) => p.id === targetId)) return prev;
+        return prev.map((p) =>
+          p.id === targetId ? syncSessionToLinkedProject(p, updated) : p,
+        );
+      });
+      markProjectDirty(targetId);
+    }
+  };
+
+  const handleDeleteCoachSession = (sessionId: string) => {
+    setCoachSessions((prev) => prev.filter((s) => s.id !== sessionId));
+    if (activeCoachSessionId === sessionId) {
+      setActiveCoachSessionId(null);
+    }
+    showToast('Coach plan deleted.');
+  };
+
+  const handleSaveCustomPlaybook = (playbook: OfflinePlaybook) => {
+    setCustomPlaybooks((prev) => [playbook, ...prev]);
+    showToast(`Saved "${playbook.title}" to offline playbooks.`);
+  };
+
+  const handleDeleteCustomPlaybook = (playbookId: string) => {
+    setCustomPlaybooks((prev) => prev.filter((pb) => pb.id !== playbookId));
+    showToast('Saved playbook deleted.');
+  };
+
+  const handleCreateProjectFromCoach = (
+    session: CoachSession,
+    targetCategory?: ProjectCategory,
+  ) => {
+    createLinkedProjectFromSession(session, targetCategory, true);
   };
 
   const handleAddCoachStepsToProject = (
@@ -1399,6 +1439,7 @@ export default function App() {
           onDeleteTemplate={handleDeleteTemplate}
           onToggleTaskDone={handleToggleTaskDoneGlobal}
           onRescheduleTask={handleRescheduleTaskGlobal}
+          onQuickAddTask={handleQuickAddTask}
           onRestoreTrash={handleRestoreTrash}
           onPermanentDeleteTrash={handlePermanentDeleteTrash}
           onEmptyTrash={handleEmptyTrash}

@@ -24,14 +24,20 @@ import {
 import { CATEGORIES, CATEGORY_META } from '../constants/categories';
 import { askCoachFollowUp } from '../services/geminiClient';
 import type {
+  CoachBriefInputs,
   CoachSession,
   CoachSource,
   CoachStep,
+  CoachStepInput,
   Project,
   ProjectCategory,
 } from '../types/project';
+import { getEffectiveStepInputs, isStepInputFilled } from '../utils/coachInputs';
+import { EMPTY_COACH_INPUTS } from '../utils/coachSync';
 import { addDaysIso, sanitizeExternalUrl, toLocalDateIso } from '../utils/dateAndExport';
 import { CategoryIcon } from './CategoryIcon';
+import { CoachInputsPanel } from './CoachInputsPanel';
+import { StepDeliverablesPanel } from './StepDeliverablesPanel';
 
 interface CoachWalkthroughProps {
   session: CoachSession;
@@ -49,6 +55,7 @@ interface CoachWalkthroughProps {
   ) => void;
   onSaveAsPlaybook: (session: CoachSession) => void;
   onSwitchToAiForStep?: (goal: string, stepTitle: string) => void;
+  onOpenProject?: (projectId: string) => void;
 }
 
 export function CoachWalkthrough({
@@ -62,6 +69,7 @@ export function CoachWalkthrough({
   onAddStepsToProject,
   onSaveAsPlaybook,
   onSwitchToAiForStep,
+  onOpenProject,
 }: CoachWalkthroughProps) {
   const [followUpText, setFollowUpText] = useState('');
   const [isAskingFollowUp, setIsAskingFollowUp] = useState(false);
@@ -94,6 +102,10 @@ export function CoachWalkthrough({
   const progressPct =
     session.steps.length > 0 ? Math.round((completedCount / session.steps.length) * 100) : 0;
 
+  const linkedProject = session.linkedProjectId
+    ? projects.find((p) => p.id === session.linkedProjectId) ?? null
+    : null;
+
   const updateSteps = (nextSteps: CoachStep[], nextIndex?: number) => {
     onUpdateSession({
       ...session,
@@ -101,6 +113,26 @@ export function CoachWalkthrough({
       currentStepIndex: nextIndex ?? safeIndex,
       updatedAt: new Date().toISOString(),
     });
+  };
+
+  const handleInputsChange = (nextInputs: CoachBriefInputs) => {
+    onUpdateSession({
+      ...session,
+      inputs: nextInputs,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const handleStepNotesChange = (stepId: string, notes: string) => {
+    const nextSteps = session.steps.map((s) => (s.id === stepId ? { ...s, notes } : s));
+    updateSteps(nextSteps);
+  };
+
+  const handleStepInputsChange = (stepId: string, nextStepInputs: CoachStepInput[]) => {
+    const nextSteps = session.steps.map((s) =>
+      s.id === stepId ? { ...s, inputs: nextStepInputs } : s,
+    );
+    updateSteps(nextSteps);
   };
 
   const handleSelectStep = (idx: number) => {
@@ -352,7 +384,23 @@ export function CoachWalkthrough({
               </button>
             )}
 
-            {!embeddedProject && (
+            {!embeddedProject && linkedProject ? (
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50 dark:bg-emerald-950/50 text-xs text-emerald-700 dark:text-emerald-300">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate max-w-[180px]">
+                  Synced to <strong>{linkedProject.title}</strong>
+                </span>
+                {onOpenProject && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenProject(linkedProject.id)}
+                    className="font-semibold underline hover:opacity-80 cursor-pointer shrink-0"
+                  >
+                    Open
+                  </button>
+                )}
+              </div>
+            ) : !embeddedProject ? (
               <div className="inline-flex items-stretch rounded-lg overflow-hidden border border-slate-900 dark:border-slate-100">
                 <select
                   aria-label="Create Coach plan as category"
@@ -372,10 +420,10 @@ export function CoachWalkthrough({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <FolderPlus className="w-3.5 h-3.5" />
-                  <span>Create {createAsCategory}</span>
+                  <span>Create &amp; Link {createAsCategory}</span>
                 </button>
               </div>
-            )}
+            ) : null}
           </div>
         </div>
 
@@ -481,6 +529,14 @@ export function CoachWalkthrough({
         )}
       </div>
 
+      {/* Tabbed Planning Brief Inputs (works for BOTH AI and Offline sessions) */}
+      <CoachInputsPanel
+        value={session.inputs ?? EMPTY_COACH_INPUTS}
+        onChange={handleInputsChange}
+        accent={session.mode === 'ai' ? 'indigo' : 'emerald'}
+        linkedProjectTitle={linkedProject?.title ?? null}
+      />
+
       {/* Main Walkthrough Split Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Step Outline Sidebar */}
@@ -541,13 +597,23 @@ export function CoachWalkthrough({
                   >
                     {step.title}
                   </p>
-                  <div className="flex items-center gap-2 mt-1 text-[11px] text-slate-400 dark:text-slate-500 font-mono">
+                  <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] text-slate-400 dark:text-slate-500 font-mono">
                     {step.estimatedTime && <span>{step.estimatedTime}</span>}
                     {totalChecks > 0 && (
                       <span>
                         {checkedCount}/{totalChecks} items
                       </span>
                     )}
+                    {(() => {
+                      const stepInputs = getEffectiveStepInputs(step);
+                      if (stepInputs.length === 0) return null;
+                      const filled = stepInputs.filter(isStepInputFilled).length;
+                      return (
+                        <span className={filled > 0 ? 'text-emerald-600 dark:text-emerald-400' : ''}>
+                          {filled}/{stepInputs.length} inputs
+                        </span>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>
@@ -675,6 +741,38 @@ export function CoachWalkthrough({
                     </p>
                   </div>
                 )}
+              </div>
+
+              {/* Dynamic Step Deliverable Inputs (text, table, image, link, list) */}
+              <StepDeliverablesPanel
+                inputs={getEffectiveStepInputs(currentStep)}
+                onChange={(nextInputs) => handleStepInputsChange(currentStep.id, nextInputs)}
+                linkedProject={Boolean(linkedProject)}
+              />
+
+              {/* Per-Step Working Notes (syncs to linked project task notes) */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor={`coach-step-notes-${currentStep.id}`}
+                    className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400"
+                  >
+                    Extra Step Notes
+                  </label>
+                  {linkedProject && (
+                    <span className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                      Syncs to task notes
+                    </span>
+                  )}
+                </div>
+                <textarea
+                  id={`coach-step-notes-${currentStep.id}`}
+                  rows={2}
+                  value={currentStep.notes ?? ''}
+                  onChange={(e) => handleStepNotesChange(currentStep.id, e.target.value)}
+                  placeholder="Optional quick notes or reminders for this step..."
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/10 dark:focus:ring-slate-100/15 focus:bg-white dark:focus:bg-slate-900 resize-y"
+                />
               </div>
 
               {/* Navigation Footer */}
