@@ -28,6 +28,7 @@ import type {
   CoachSession,
   CoachSource,
   CoachStep,
+  CoachStepEvaluation,
   CoachStepInput,
   Project,
   ProjectCategory,
@@ -37,11 +38,13 @@ import {
   getEffectiveStepInputs,
   isStepInputFilled,
 } from '../utils/coachInputs';
+import { getScoreTone } from '../utils/coachRubric';
 import { EMPTY_COACH_INPUTS } from '../utils/coachSync';
 import { addDaysIso, sanitizeExternalUrl, toLocalDateIso } from '../utils/dateAndExport';
 import { CategoryIcon } from './CategoryIcon';
 import { CoachInputsPanel } from './CoachInputsPanel';
 import { StepDeliverablesPanel } from './StepDeliverablesPanel';
+import { StepEvaluationPanel } from './StepEvaluationPanel';
 
 interface CoachWalkthroughProps {
   session: CoachSession;
@@ -135,6 +138,13 @@ export function CoachWalkthrough({
   const handleStepInputsChange = (stepId: string, nextStepInputs: CoachStepInput[]) => {
     const nextSteps = session.steps.map((s) =>
       s.id === stepId ? { ...s, inputs: nextStepInputs } : s,
+    );
+    updateSteps(nextSteps);
+  };
+
+  const handleStepEvaluationChange = (stepId: string, evaluation: CoachStepEvaluation) => {
+    const nextSteps = session.steps.map((s) =>
+      s.id === stepId ? { ...s, evaluation } : s,
     );
     updateSteps(nextSteps);
   };
@@ -618,6 +628,13 @@ export function CoachWalkthrough({
                         </span>
                       );
                     })()}
+                    {step.evaluation && (
+                      <span
+                        className={`font-semibold ${getScoreTone(step.evaluation.overallScore).textClass}`}
+                      >
+                        {step.evaluation.overallScore}/100
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -815,6 +832,16 @@ export function CoachWalkthrough({
                   className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/10 dark:focus:ring-slate-100/15 focus:bg-white dark:focus:bg-slate-900 resize-y"
                 />
               </div>
+
+              {/* Academic-Style Rubric Review & Numeric Score (0-100) */}
+              <StepEvaluationPanel
+                mode={session.mode}
+                goal={session.goal}
+                step={currentStep}
+                onSaveEvaluation={(evaluation) =>
+                  handleStepEvaluationChange(currentStep.id, evaluation)
+                }
+              />
 
               {/* Navigation Footer */}
               <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-100 dark:border-slate-800">

@@ -1,8 +1,10 @@
 import type {
   CoachDepth,
+  CoachEvaluationCriterion,
   CoachSession,
   CoachSource,
   CoachStep,
+  CoachStepEvaluation,
   CoachStepInput,
   CoachStepInputType,
   CrossProjectConflict,
@@ -13,7 +15,13 @@ import type {
   TaskPriority,
   TaskRecommendation,
 } from '../types/project';
-import { createEmptyStepInput, inferStepInputs } from '../utils/coachInputs';
+import {
+  createEmptyStepInput,
+  formatStepInputForNotes,
+  getEffectiveStepInputs,
+  inferStepInputs,
+} from '../utils/coachInputs';
+import { ACADEMIC_RUBRIC_CRITERIA } from '../utils/coachRubric';
 import { sanitizeExternalUrl } from '../utils/dateAndExport';
 
 const GEMINI_API_URL =
@@ -281,6 +289,7 @@ function buildSidekickSchema(category: ProjectCategory) {
 async function callGeminiStructured<T>(
   prompt: string,
   responseSchema: Record<string, unknown>,
+  extraParts: Array<Record<string, unknown>> = [],
 ): Promise<T> {
   const apiKey = getApiKey();
 
@@ -295,7 +304,7 @@ async function callGeminiStructured<T>(
       body: JSON.stringify({
         contents: [
           {
-            parts: [{ text: prompt }],
+            parts: [{ text: prompt }, ...extraParts],
           },
         ],
         generationConfig: {
@@ -1148,4 +1157,167 @@ Give a clear, direct, actionable answer in 1 short paragraph plus up to 3 crisp 
     sources,
   };
 }
+
+function parseDataUrlToInlinePart(dataUrl: string): Record<string, unknown> | null {
+  const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+  if (!match) return null;
+  return {
+    inline_data: {
+      mime_type: match[1],
+      data: match[2],
+    },
+  };
+}
+
+export async function evaluateCoachStepWork(params: {
+  goal: string;
+  step: CoachStep;
+}): Promise<CoachStepEvaluation> {
+  const { goal, step } = params;
+  const effectiveInputs = getEffectiveStepInputs(step);
+  const formattedInputs = effectiveInputs
+    .map((inp) => formatStepInputForNotes(inp))
+    .filter(Boolean);
+
+  const imageParts: Array<Record<string, unknown>> = [];
+  for (const inp of effectiveInputs) {
+    if (inp.type === 'image' && inp.imageValue?.dataUrl && imageParts.length < 2) {
+      const part = parseDataUrlToInlinePart(inp.imageValue.dataUrl);
+      if (part) imageParts.push(part);
+    }
+  }
+
+  const rubricGuide = ACADEMIC_RUBRIC_CRITERIA.map(
+    (c) => `- id: "${c.id}" | label: "${c.label}" (0-${c.maxScore} pts): ${c.description}`,
+  ).join('\n');
+
+  const checklistSummary =
+    step.checklist.length > 0
+      ? step.checklist
+          .map((item, idx) => `- [${step.checkedItems.includes(idx) ? 'x' : ' '}] ${item}`)
+          .join('\n')
+      : '(No checklist items)';
+
+  const submittedWork = [
+    formattedInputs.length > 0
+      ? `Deliverable Inputs:\n${formattedInputs.join('\n\n')}`
+      : 'Deliverable Inputs: (None filled in yet)',
+    step.notes?.trim() ? `Extra Step Notes:\n${step.notes.trim()}` : '',
+    imageParts.length > 0 ? `(${imageParts.length} uploaded image attachment(s) included for visual review.)` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const prompt = `You are a constructive, rigorous evaluator reviewing a user's completed project step.
+Evaluate the user's work using a 100-point rubric modeled on publicly shared university and business-school planning rubric principles (clarity, evidence, scope, completeness, and actionability). Be fair, honest, and specific—do not inflate scores when inputs are blank, vague, or missing concrete details.
+
+Overall Goal: "${goal.trim()}"
+Step Title: "${step.title}"
+Step Instructions: ${step.summary}
+
+Action Checklist Progress:
+${checklistSummary}
+
+User's Submitted Work:
+${submittedWork}
+
+Score each of these 5 criteria from 0 to 20 (integer):
+${rubricGuide}
+
+Provide:
+- summary: 2 concise, encouraging, honest sentences explaining the overall numeric score.
+- criteria: array of all 5 criteria in the exact order above (id, label, score 0-20, maxScore 20, feedback in 1 crisp sentence tied to the user's actual text/tables/images).
+- strengths: 1 to 3 concrete strengths found in the submitted work.
+- improvements: 2 to 3 specific, actionable edits that would raise the score toward 90+.`;
+
+  const raw = await callGeminiStructured<{
+    summary?: string;
+    criteria?: Array<{
+      id?: string;
+      label?: string;
+      score?: number;
+      maxScore?: number;
+      feedback?: string;
+    }>;
+    strengths?: string[];
+    improvements?: string[];
+  }>(
+    prompt,
+    {
+      type: 'OBJECT',
+      properties: {
+        summary: { type: 'STRING' },
+        criteria: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              id: { type: 'STRING' },
+              label: { type: 'STRING' },
+              score: { type: 'INTEGER' },
+              maxScore: { type: 'INTEGER' },
+              feedback: { type: 'STRING' },
+            },
+            required: ['id', 'label', 'score', 'maxScore', 'feedback'],
+          },
+        },
+        strengths: {
+          type: 'ARRAY',
+          items: { type: 'STRING' },
+        },
+        improvements: {
+          type: 'ARRAY',
+          items: { type: 'STRING' },
+        },
+      },
+      required: ['summary', 'criteria', 'strengths', 'improvements'],
+    },
+    imageParts,
+  );
+
+  const byId = new Map<string, { score?: number; feedback?: string }>();
+  for (const c of raw.criteria ?? []) {
+    if (c?.id) {
+      byId.set(c.id.trim().toLowerCase(), { score: c.score, feedback: c.feedback });
+    }
+  }
+
+  const normalizedCriteria: CoachEvaluationCriterion[] = ACADEMIC_RUBRIC_CRITERIA.map((def, idx) => {
+    const matched = byId.get(def.id) ?? raw.criteria?.[idx];
+    const score = Math.max(
+      0,
+      Math.min(def.maxScore, Math.round(Number(matched?.score) || 0)),
+    );
+    return {
+      id: def.id,
+      label: def.label,
+      score,
+      maxScore: def.maxScore,
+      feedback:
+        typeof matched?.feedback === 'string' && matched.feedback.trim()
+          ? matched.feedback.trim()
+          : def.description,
+    };
+  });
+
+  const overallScore = normalizedCriteria.reduce((sum, c) => sum + c.score, 0);
+
+  return {
+    mode: 'ai',
+    overallScore,
+    summary:
+      typeof raw.summary === 'string' && raw.summary.trim()
+        ? raw.summary.trim()
+        : `Scored ${overallScore}/100 across 5 academic-style planning criteria.`,
+    criteria: normalizedCriteria,
+    strengths: Array.isArray(raw.strengths)
+      ? raw.strengths.filter((x): x is string => typeof x === 'string' && x.trim() !== '').slice(0, 4)
+      : [],
+    improvements: Array.isArray(raw.improvements)
+      ? raw.improvements.filter((x): x is string => typeof x === 'string' && x.trim() !== '').slice(0, 4)
+      : [],
+    evaluatedAt: new Date().toISOString(),
+  };
+}
+
 

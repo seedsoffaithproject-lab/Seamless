@@ -475,6 +475,24 @@ export interface CoachStepInput {
   checklistValue?: Array<{ id: string; text: string; done: boolean }>;
 }
 
+export interface CoachEvaluationCriterion {
+  id: string;
+  label: string;
+  score: number;
+  maxScore: number;
+  feedback: string;
+}
+
+export interface CoachStepEvaluation {
+  mode: 'ai' | 'self';
+  overallScore: number;
+  summary: string;
+  criteria: CoachEvaluationCriterion[];
+  strengths: string[];
+  improvements: string[];
+  evaluatedAt: string;
+}
+
 export interface CoachStep {
   id: string;
   title: string;
@@ -491,6 +509,7 @@ export interface CoachStep {
   completed: boolean;
   notes?: string;
   inputs?: CoachStepInput[];
+  evaluation?: CoachStepEvaluation;
   followUps?: CoachFollowUp[];
 }
 

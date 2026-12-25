@@ -81,10 +81,15 @@ export function formatCoachStepNotes(step: CoachStep): string {
     .map((input) => formatStepInputForNotes(input))
     .filter(Boolean);
 
+  const scoreLine = step.evaluation
+    ? `Rubric Score (${step.evaluation.mode === 'ai' ? 'AI' : 'Self'}): ${step.evaluation.overallScore}/100 — ${step.evaluation.summary}`
+    : '';
+
   return [
     step.summary?.trim() || '',
     ...inputBlocks,
     step.notes?.trim() ? `Notes:\n${step.notes.trim()}` : '',
+    scoreLine,
     step.proTip?.trim() ? `Tip: ${step.proTip.trim()}` : '',
     step.pitfall?.trim() ? `Watch out: ${step.pitfall.trim()}` : '',
   ]
