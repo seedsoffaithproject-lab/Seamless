@@ -142,7 +142,7 @@ export function StepEvaluationPanel({
           {/* Disclaimer + Action Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-md leading-snug">
-              Scored 0–100 across 5 criteria modeled on publicly shared university planning rubric principles (not affiliated with or endorsed by Harvard).
+              Scored 0–100 across 5 planning criteria.
             </p>
 
             <div className="flex flex-wrap items-center gap-2">
