@@ -102,7 +102,8 @@ function extractApiError(err: unknown): { status: number; message: string } {
   if (/RESOURCE_EXHAUSTED|429|quota/i.test(rawMsg) || statusCandidate === 429) {
     return {
       status: 429,
-      message: 'AI rate limit or quota reached. Please wait a moment or check your billing key.',
+      message:
+        'AI quota or rate limit reached. Free-tier keys have limited quota (especially for Web Search). Wait a minute or enable billing on your Gemini API key in Google AI Studio.',
     };
   }
   return {

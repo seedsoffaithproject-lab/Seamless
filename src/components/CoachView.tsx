@@ -478,12 +478,12 @@ export function CoachView({
             </div>
 
             {aiError && (
-              <div className="rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/40 p-3.5 flex flex-wrap items-center justify-between gap-3">
-                <p className="text-xs text-rose-700 dark:text-rose-300 flex-1">{aiError}</p>
+              <div className="rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/40 p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <p className="text-xs leading-relaxed text-rose-700 dark:text-rose-300 flex-1 min-w-0">{aiError}</p>
                 <button
                   type="button"
                   onClick={() => setMode('offline')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 cursor-pointer shrink-0"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 cursor-pointer shrink-0 self-start sm:self-auto"
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
                   <span>Use Offline Coach Instead</span>
