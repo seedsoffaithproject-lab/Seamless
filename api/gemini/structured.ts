@@ -1,4 +1,4 @@
-import { runStructuredGemini } from '../_gemini.ts';
+import { runStructuredGemini } from '../_gemini.js';
 
 interface VercelLikeRequest {
   method?: string;

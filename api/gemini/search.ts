@@ -1,4 +1,4 @@
-import { runSearchGemini } from '../_gemini.ts';
+import { runSearchGemini } from '../_gemini.js';
 
 interface VercelLikeRequest {
   method?: string;

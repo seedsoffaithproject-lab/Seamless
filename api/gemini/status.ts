@@ -1,4 +1,4 @@
-import { isGeminiConfigured } from '../_gemini.ts';
+import { isGeminiConfigured } from '../_gemini.js';
 
 interface VercelLikeRequest {
   method?: string;
