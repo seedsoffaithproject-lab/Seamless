@@ -27,17 +27,9 @@ import {
 import { ACADEMIC_RUBRIC_CRITERIA } from '../utils/coachRubric';
 import { sanitizeExternalUrl } from '../utils/dateAndExport';
 
-const GEMINI_API_URL =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
-
-function getApiKey(): string {
-  const apiKey = (import.meta.env.VITE_GEMINI_API_KEY as string | undefined)?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    throw new Error(
-      'Missing VITE_GEMINI_API_KEY. Add VITE_GEMINI_API_KEY to your .env or Vercel environment variables to use AI features.',
-    );
-  }
-  return apiKey;
+interface ClientImagePart {
+  mimeType: string;
+  data: string;
 }
 
 function getCategorySchemaGuide(category: ProjectCategory): string {
@@ -292,82 +284,46 @@ function buildSidekickSchema(category: ProjectCategory) {
 async function callGeminiStructured<T>(
   prompt: string,
   responseSchema: Record<string, unknown>,
-  extraParts: Array<Record<string, unknown>> = [],
+  imageParts: ClientImagePart[] = [],
 ): Promise<T> {
-  const apiKey = getApiKey();
-
   let response: Response;
   try {
-    response = await fetch(GEMINI_API_URL, {
+    response = await fetch('/api/gemini/structured', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        contents: [
-          {
-            parts: [{ text: prompt }, ...extraParts],
-          },
-        ],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          responseSchema,
-        },
+        prompt,
+        responseSchema,
+        imageParts,
       }),
     });
   } catch (networkErr: unknown) {
     throw new Error(
       networkErr instanceof Error
-        ? `Network error calling Gemini API: ${networkErr.message}`
-        : 'Network error calling Gemini API.',
+        ? `Network error contacting AI service: ${networkErr.message}`
+        : 'Network error contacting AI service.',
     );
   }
 
   const rawText = await response.text();
-  let parsedEnvelope: {
-    error?: { message?: string; status?: string };
-    promptFeedback?: { blockReason?: string };
-    candidates?: Array<{
-      finishReason?: string;
-      content?: { parts?: Array<{ text?: string }> };
-    }>;
-  } | null = null;
-
+  let parsed: { data?: T; error?: string } | null = null;
   try {
-    parsedEnvelope = rawText ? JSON.parse(rawText) : null;
+    parsed = rawText ? (JSON.parse(rawText) as { data?: T; error?: string }) : null;
   } catch {
-    parsedEnvelope = null;
+    parsed = null;
   }
 
   if (!response.ok) {
-    const apiMsg = parsedEnvelope?.error?.message;
-    const fallbackSnippet = rawText ? rawText.slice(0, 220).trim() : response.statusText;
     throw new Error(
-      apiMsg || `Gemini API request failed (${response.status}): ${fallbackSnippet}`,
+      parsed?.error || `AI request failed (${response.status}). Please try again.`,
     );
   }
 
-  if (!parsedEnvelope) {
-    throw new Error(
-      `Gemini API returned an unexpected non-JSON response: ${rawText.slice(0, 180)}`,
-    );
+  if (!parsed || parsed.data === undefined) {
+    throw new Error('AI returned an unexpected empty response. Please try again.');
   }
 
-  const candidateText = parsedEnvelope.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-  if (!candidateText) {
-    const blockReason =
-      parsedEnvelope.promptFeedback?.blockReason ||
-      parsedEnvelope.candidates?.[0]?.finishReason ||
-      'unknown reason';
-    throw new Error(`Gemini returned no structured content (${blockReason}).`);
-  }
-
-  try {
-    return JSON.parse(candidateText) as T;
-  } catch {
-    throw new Error('Gemini returned malformed JSON output. Please try again.');
-  }
+  return parsed.data;
 }
 
 export async function autoPopulateProjectPlan(
@@ -752,122 +708,67 @@ ${taskDirective}`;
   } as SidekickPayload;
 }
 
-interface GroundingEnvelope {
-  error?: { message?: string; status?: string };
-  promptFeedback?: { blockReason?: string };
-  candidates?: Array<{
-    finishReason?: string;
-    content?: { parts?: Array<{ text?: string }> };
-    groundingMetadata?: {
-      webSearchQueries?: string[];
-      groundingChunks?: Array<{
-        web?: { uri?: string; title?: string };
-      }>;
-    };
-  }>;
-}
-
-function extractGroundingData(envelope: GroundingEnvelope): {
-  sources: CoachSource[];
-  searchQueries: string[];
-} {
-  const metadata = envelope.candidates?.[0]?.groundingMetadata;
-  const searchQueries = Array.isArray(metadata?.webSearchQueries)
-    ? metadata.webSearchQueries.filter((q): q is string => typeof q === 'string' && q.trim() !== '')
-    : [];
-
-  const seenUrls = new Set<string>();
-  const sources: CoachSource[] = [];
-  for (const chunk of metadata?.groundingChunks ?? []) {
-    const rawUri = chunk.web?.uri;
-    const safeUrl = sanitizeExternalUrl(rawUri ?? '');
-    if (!safeUrl || seenUrls.has(safeUrl)) continue;
-    seenUrls.add(safeUrl);
-    let fallbackHost = safeUrl;
-    try {
-      fallbackHost = new URL(safeUrl).hostname.replace(/^www\./, '');
-    } catch {
-      // Keep URL fallback
-    }
-    sources.push({
-      title: (chunk.web?.title || fallbackHost).trim(),
-      url: safeUrl,
-    });
-  }
-
-  return { sources, searchQueries };
-}
-
 async function callGeminiWithSearch(prompt: string): Promise<{
   text: string;
   sources: CoachSource[];
   searchQueries: string[];
 }> {
-  const apiKey = getApiKey();
-
   let response: Response;
   try {
-    response = await fetch(GEMINI_API_URL, {
+    response = await fetch('/api/gemini/search', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [{ text: prompt }],
-          },
-        ],
-        tools: [{ google_search: {} }],
-      }),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt }),
     });
   } catch (networkErr: unknown) {
     throw new Error(
       networkErr instanceof Error
-        ? `Network error calling Gemini API: ${networkErr.message}`
-        : 'Network error calling Gemini API.',
+        ? `Network error contacting AI web search: ${networkErr.message}`
+        : 'Network error contacting AI web search.',
     );
   }
 
   const rawText = await response.text();
-  let parsedEnvelope: GroundingEnvelope | null = null;
+  let parsed: {
+    text?: string;
+    sources?: CoachSource[];
+    searchQueries?: string[];
+    error?: string;
+  } | null = null;
   try {
-    parsedEnvelope = rawText ? (JSON.parse(rawText) as GroundingEnvelope) : null;
+    parsed = rawText ? JSON.parse(rawText) : null;
   } catch {
-    parsedEnvelope = null;
+    parsed = null;
   }
 
   if (!response.ok) {
-    const apiMsg = parsedEnvelope?.error?.message;
-    const fallbackSnippet = rawText ? rawText.slice(0, 220).trim() : response.statusText;
     throw new Error(
-      apiMsg || `Gemini Search request failed (${response.status}): ${fallbackSnippet}`,
+      parsed?.error || `AI search request failed (${response.status}). Please try again.`,
     );
   }
 
-  if (!parsedEnvelope) {
-    throw new Error(
-      `Gemini API returned an unexpected non-JSON response: ${rawText.slice(0, 180)}`,
-    );
+  const text = typeof parsed?.text === 'string' ? parsed.text.trim() : '';
+  if (!text) {
+    throw new Error('AI returned no grounded content. Please try again.');
   }
 
-  const textParts = parsedEnvelope.candidates?.[0]?.content?.parts
-    ?.map((part) => part.text ?? '')
-    .filter(Boolean)
-    .join('\n')
-    .trim();
-
-  if (!textParts) {
-    const blockReason =
-      parsedEnvelope.promptFeedback?.blockReason ||
-      parsedEnvelope.candidates?.[0]?.finishReason ||
-      'unknown reason';
-    throw new Error(`Gemini returned no grounded content (${blockReason}).`);
+  const safeSources: CoachSource[] = [];
+  const seen = new Set<string>();
+  for (const src of parsed?.sources ?? []) {
+    const safeUrl = sanitizeExternalUrl(src?.url ?? '');
+    if (!safeUrl || seen.has(safeUrl)) continue;
+    seen.add(safeUrl);
+    safeSources.push({
+      title: (src.title || safeUrl).trim(),
+      url: safeUrl,
+    });
   }
 
-  const { sources, searchQueries } = extractGroundingData(parsedEnvelope);
-  return { text: textParts, sources, searchQueries };
+  return {
+    text,
+    sources: safeSources,
+    searchQueries: Array.isArray(parsed?.searchQueries) ? parsed.searchQueries : [],
+  };
 }
 
 function parseJsonObjectLoose(text: string): Record<string, unknown> | null {
@@ -1180,14 +1081,12 @@ Give a clear, direct, actionable answer in 1 short paragraph plus up to 3 crisp 
   };
 }
 
-function parseDataUrlToInlinePart(dataUrl: string): Record<string, unknown> | null {
+function parseDataUrlToImagePart(dataUrl: string): ClientImagePart | null {
   const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
   if (!match) return null;
   return {
-    inline_data: {
-      mime_type: match[1],
-      data: match[2],
-    },
+    mimeType: match[1].toLowerCase(),
+    data: match[2],
   };
 }
 
@@ -1201,10 +1100,10 @@ export async function evaluateCoachStepWork(params: {
     .map((inp) => formatStepInputForNotes(inp))
     .filter(Boolean);
 
-  const imageParts: Array<Record<string, unknown>> = [];
+  const imageParts: ClientImagePart[] = [];
   for (const inp of effectiveInputs) {
     if (inp.type === 'image' && inp.imageValue?.dataUrl && imageParts.length < 2) {
-      const part = parseDataUrlToInlinePart(inp.imageValue.dataUrl);
+      const part = parseDataUrlToImagePart(inp.imageValue.dataUrl);
       if (part) imageParts.push(part);
     }
   }
@@ -1354,9 +1253,9 @@ export async function evaluateCoachInputItem(params: {
   const rubric = inferMiniRubricForInput(input);
   const formatted = formatStepInputForNotes(input) || '(Empty — no answer provided yet)';
 
-  const imageParts: Array<Record<string, unknown>> = [];
+  const imageParts: ClientImagePart[] = [];
   if (input.type === 'image' && input.imageValue?.dataUrl) {
-    const part = parseDataUrlToInlinePart(input.imageValue.dataUrl);
+    const part = parseDataUrlToImagePart(input.imageValue.dataUrl);
     if (part) imageParts.push(part);
   }
 
