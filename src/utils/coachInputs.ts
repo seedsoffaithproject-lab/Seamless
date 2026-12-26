@@ -1,4 +1,6 @@
 import type {
+  CoachMiniRubric,
+  CoachMiniRubricCriterion,
   CoachStep,
   CoachStepInput,
   CoachStepInputType,
@@ -16,6 +18,8 @@ export function createEmptyStepInput(
     prompt?: string;
     example?: string;
     columns?: string[];
+    checklistItemIndex?: number;
+    miniRubric?: CoachMiniRubric;
   },
 ): CoachStepInput {
   const id = options?.id || makeInputId(type);
@@ -25,6 +29,10 @@ export function createEmptyStepInput(
     label: label.trim() || defaultLabelForType(type),
     prompt: options?.prompt?.trim() || undefined,
     example: options?.example?.trim() || undefined,
+    ...(typeof options?.checklistItemIndex === 'number'
+      ? { checklistItemIndex: options.checklistItemIndex }
+      : {}),
+    ...(options?.miniRubric ? { miniRubric: options.miniRubric } : {}),
   };
 
   if (type === 'table') {
@@ -36,10 +44,7 @@ export function createEmptyStepInput(
       ...base,
       tableValue: {
         columns,
-        rows: [
-          columns.map(() => ''),
-          columns.map(() => ''),
-        ],
+        rows: [columns.map(() => ''), columns.map(() => '')],
       },
     };
   }
@@ -62,9 +67,7 @@ export function createEmptyStepInput(
   if (type === 'checklist') {
     return {
       ...base,
-      checklistValue: [
-        { id: makeInputId('item'), text: '', done: false },
-      ],
+      checklistValue: [{ id: makeInputId('item'), text: '', done: false }],
     };
   }
 
@@ -89,169 +92,326 @@ export function defaultLabelForType(type: CoachStepInputType): string {
   }
 }
 
-function pickTableColumns(corpus: string): { label: string; columns: string[]; prompt: string } {
+export function buildMiniRubricFromLabels(
+  labels: Array<{ label: string; tip?: string }>,
+  idPrefix: string,
+): CoachMiniRubric {
+  const criteria: CoachMiniRubricCriterion[] = labels.slice(0, 3).map((item, idx) => ({
+    id: `${idPrefix}-mr-${idx}`,
+    label: item.label.trim(),
+    met: false,
+    ...(item.tip ? { tip: item.tip.trim() } : {}),
+  }));
+  return {
+    criteria,
+    score: 0,
+    mode: 'self',
+  };
+}
+
+export function computeMiniRubricScore(rubric: CoachMiniRubric): number {
+  if (rubric.criteria.length === 0) return 0;
+  const metCount = rubric.criteria.filter((c) => c.met).length;
+  return Math.round((metCount / rubric.criteria.length) * 100);
+}
+
+/**
+ * Produces 3 crisp, task-specific criteria for an individual input card's mini rubric.
+ */
+export function inferMiniRubricForInput(input: CoachStepInput): CoachMiniRubric {
+  if (input.miniRubric && input.miniRubric.criteria.length > 0) {
+    return input.miniRubric;
+  }
+
+  const labelLower = `${input.label} ${input.prompt ?? ''}`.toLowerCase();
+  let specs: Array<{ label: string; tip?: string }>;
+
+  if (/\b(objective|mission|1-sentence|goal statement)\b/.test(labelLower)) {
+    specs = [
+      { label: 'Clear, focused 1–2 sentence goal', tip: 'Anyone reading it should grasp the outcome in 5 seconds.' },
+      { label: 'Names the target audience or beneficiary', tip: 'Specify who benefits or what changes.' },
+      { label: 'Free of vague filler or jargon', tip: 'Replace broad words with concrete intent.' },
+    ];
+  } else if (/\b(measurable|outcome|kpi|metric|success criteria|win metric)\b/.test(labelLower)) {
+    specs = [
+      { label: 'Includes specific numbers or targets', tip: 'E.g. "$1,000/mo", "50 RSVPs", "40% faster".' },
+      { label: 'Sets a clear timeframe or deadline', tip: 'Define when the outcome will be measured.' },
+      { label: 'Directly proves the objective succeeded', tip: 'Avoid vanity metrics that do not reflect real progress.' },
+    ];
+  } else if (/\b(non-goal|out of scope|exclude|park)\b/.test(labelLower)) {
+    specs = [
+      { label: 'Names at least 2 specific exclusions', tip: 'List concrete things you will NOT build or do now.' },
+      { label: 'Prevents likely scope creep', tip: 'Call out tempting distractions that slow delivery.' },
+      { label: 'States why each item is deferred', tip: 'Helps teammates agree quickly on priorities.' },
+    ];
+  } else if (/\b(budget|cost|expense|quote|pricing|spend|financial)\b/.test(labelLower)) {
+    specs = [
+      { label: 'Covers all major cost categories', tip: 'Include tools, vendors, materials, and fees.' },
+      { label: 'Uses realistic estimates or actual quotes', tip: 'Avoid blank or guessed zero-dollar rows.' },
+      { label: 'Includes contingency or status column', tip: 'Keep a 10–15% buffer for surprises.' },
+    ];
+  } else if (/\b(run-of-show|run of show|schedule|timeline|agenda|itinerary)\b/.test(labelLower)) {
+    specs = [
+      { label: 'Time blocks run sequentially with no gaps', tip: 'Include start and end times for each segment.' },
+      { label: 'Every block names a clear owner', tip: 'No orphaned activities on launch or event day.' },
+      { label: 'Includes buffer time for transitions', tip: 'Add 5–10 minutes before major handoffs.' },
+    ];
+  } else if (/\b(vendor|supplier|contact|speaker|helper|roster|stakeholder|team|guest)\b/.test(labelLower)) {
+    specs = [
+      { label: 'Every critical role or person is listed', tip: 'Include owners, approvers, and key contacts.' },
+      { label: 'Contact details or reachability included', tip: 'Add email, phone, or handle for quick follow-up.' },
+      { label: 'Confirmation status is up to date', tip: 'Flag anyone pending or needing a backup.' },
+    ];
+  } else if (/\b(invite|invitation|email|message|announcement|thank-you|recap)\b/.test(labelLower)) {
+    specs = [
+      { label: 'Clear subject or opening hook', tip: 'Lead immediately with why this matters.' },
+      { label: 'Includes all essential details (who/when/where)', tip: 'Leave zero guesswork for the reader.' },
+      { label: 'Ends with one specific call to action', tip: 'Make the next step obvious (RSVP, reply, review).' },
+    ];
+  } else if (/\b(risk|pitfall|backup|contingency|blocker)\b/.test(labelLower)) {
+    specs = [
+      { label: 'Identifies realistic high-impact risks', tip: 'Prioritize what could genuinely stall progress.' },
+      { label: 'Pairs each risk with a concrete mitigation', tip: 'Write the fallback action, not just the worry.' },
+      { label: 'Clarifies trigger or owner if it happens', tip: 'Know who acts and when.' },
+    ];
+  } else if (input.type === 'table') {
+    specs = [
+      { label: 'Column headers match what is being tracked', tip: 'Rename headers so each column is unambiguous.' },
+      { label: 'Contains at least 2 complete rows', tip: 'Fill key columns instead of leaving blanks.' },
+      { label: 'Statuses, numbers, or owners are specific', tip: 'Ready to scan and act on quickly.' },
+    ];
+  } else if (input.type === 'image') {
+    specs = [
+      { label: 'Image is uploaded and clearly legible', tip: 'High enough resolution to judge details.' },
+      { label: 'Directly reflects this step’s goal', tip: 'Shows the layout, mood, or artifact needed.' },
+      { label: 'Caption explains what to notice or decide', tip: 'Call out colors, structure, or open questions.' },
+    ];
+  } else if (input.type === 'link') {
+    specs = [
+      { label: 'Valid, working URL pasted', tip: 'Double-check permissions so collaborators can open it.' },
+      { label: 'Descriptive label explains the resource', tip: 'Avoid raw "link" or "doc" labels.' },
+      { label: 'Directly supports completing this task', tip: 'Points to the canonical current draft.' },
+    ];
+  } else if (input.type === 'checklist') {
+    specs = [
+      { label: 'Items are specific and action-oriented', tip: 'Start each line with a clear verb or noun.' },
+      { label: 'No critical items or details missed', tip: 'Cover everything needed to feel confident.' },
+      { label: 'Completed items are checked off accurately', tip: 'Reflects real current progress.' },
+    ];
+  } else {
+    specs = [
+      { label: 'Directly answers what this task asks for', tip: 'Stay focused on this assignment’s exact deliverable.' },
+      { label: 'Includes concrete details or numbers', tip: 'Replace vague notes with specifics.' },
+      { label: 'Clear enough to share or act on right away', tip: 'Concise structure someone else could follow.' },
+    ];
+  }
+
+  return buildMiniRubricFromLabels(specs, input.id);
+}
+
+function pickTableColumnsForText(corpus: string): {
+  columns: string[];
+  prompt: string;
+} {
   if (/\b(budget|cost|expense|quote|pricing|spend|financial)\b/.test(corpus)) {
     return {
-      label: 'Budget Breakdown Table',
-      columns: ['Item', 'Estimated Cost', 'Actual', 'Status'],
-      prompt: 'Track line items, cost estimates, and payment status.',
+      columns: ['Item / Vendor', 'Estimated Cost', 'Actual', 'Status'],
+      prompt: 'List quotes, line items, cost estimates, and payment status.',
     };
   }
   if (/\b(run-of-show|run of show|schedule|timeline|agenda|itinerary|time slot)\b/.test(corpus)) {
     return {
-      label: 'Schedule / Run-of-Show Table',
       columns: ['Time', 'Activity', 'Owner', 'Notes'],
-      prompt: 'Map each time block, activity, and responsible person.',
+      prompt: 'Map each time block, activity, and responsible owner.',
     };
   }
   if (/\b(vendor|supplier|contact|speaker|helper|roster|stakeholder|team|guest list)\b/.test(corpus)) {
     return {
-      label: 'Contacts & Owners Table',
-      columns: ['Name / Vendor', 'Role', 'Contact', 'Status'],
-      prompt: 'Keep key people, roles, and confirmation status in one place.',
+      columns: ['Name / Role', 'Organization / Area', 'Contact', 'Status'],
+      prompt: 'Record key people, contacts, and confirmation status.',
     };
   }
-  if (/\b(compar|option|pros|cons|matrix|rubric|evaluat|trade-?off|criteria)\b/.test(corpus)) {
+  if (/\b(compar|option|pros|cons|matrix|rubric|evaluat|trade-?off)\b/.test(corpus)) {
     return {
-      label: 'Comparison Matrix',
       columns: ['Option', 'Pros', 'Cons', 'Decision'],
-      prompt: 'Compare your options side by side before locking in a choice.',
+      prompt: 'Compare your options side by side to choose confidently.',
+    };
+  }
+  if (/\b(metric|kpi|outcome|target)\b/.test(corpus)) {
+    return {
+      columns: ['Metric / Outcome', 'Target', 'Timeframe', 'How Measured'],
+      prompt: 'Track measurable targets and how you will verify them.',
     };
   }
   return {
-    label: 'Working Table',
     columns: ['Item', 'Owner', 'Due / Target', 'Notes'],
-    prompt: 'Organize rows and columns for this step deliverable.',
+    prompt: 'Organize rows and columns for this assignment.',
   };
+}
+
+function toTitleLabel(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/[.!?]+$/, '')
+    .replace(
+      /^(write|draft|create|build|pick|list|set|define|clarify|confirm|lock|send|add|prepare|plan|note|capture|record|test|review|share|finalize|schedule|map|verify|gather|collect|check|identify|outline|choose|select|assign|research|compare)\s+(a|an|the|your|clear|simple|quick|explicit|1-2|1–2|2-3|2–3|key|initial|short|brief|basic)?\s*/i,
+      '',
+    )
+    .trim();
+
+  const source = cleaned.length >= 4 ? cleaned : raw.trim().replace(/[.!?]+$/, '');
+  const capped = source.length > 48 ? `${source.slice(0, 45).trim()}…` : source;
+  return capped.charAt(0).toUpperCase() + capped.slice(1);
 }
 
 /**
- * Automatically infers appropriate interactive input sections (text, table,
- * image, link, list) from a coaching step's title, summary, and checklist.
- * Used as a smart default for offline playbooks, existing saved sessions,
- * and as a fallback when an AI-generated step omits structured inputs.
+ * Generates a dedicated interactive input card (with tailored type, prompt,
+ * and mini rubric) for a single Action Checklist assignment.
  */
-export function inferStepInputs(step: CoachStep): CoachStepInput[] {
-  const corpus = [step.title, step.summary, ...(step.checklist || [])]
-    .join(' ')
-    .toLowerCase();
+export function inferInputForChecklistItem(
+  itemText: string,
+  idx: number,
+  step: CoachStep,
+): CoachStepInput {
+  const text = itemText.trim();
+  const lower = text.toLowerCase();
+  const id = `${step.id}-chk-in-${idx}`;
 
-  const result: CoachStepInput[] = [];
-  const usedLabels = new Set<string>();
+  let label = toTitleLabel(text);
+  let type: CoachStepInputType = 'text';
+  let prompt = `Complete this assignment: ${text}`;
+  let columns: string[] | undefined;
 
-  const pushUnique = (input: CoachStepInput) => {
-    const key = input.label.toLowerCase();
-    if (usedLabels.has(key) || result.length >= 3) return;
-    usedLabels.add(key);
-    result.push(input);
-  };
-
-  // Specific written statement / brief / deliverable cues
-  if (/\b(objective statement|1-sentence goal|one-sentence goal|mission statement|goal statement)\b/.test(corpus)) {
-    pushUnique(
-      createEmptyStepInput('text', 'Objective Statement', {
-        id: `${step.id}-in-obj`,
-        prompt: 'Write a clear, concise statement of what this step or project aims to achieve.',
-      }),
-    );
-  } else if (/\b(non-goals?|out of scope)\b/.test(corpus)) {
-    pushUnique(
-      createEmptyStepInput('text', 'Non-Goals', {
-        id: `${step.id}-in-nongoals`,
-        prompt: 'List what is intentionally out of scope to keep focus tight.',
-      }),
-    );
-  } else if (/\b(measurable outcomes?|success criteria|kpi|metrics?|definition of done)\b/.test(corpus)) {
-    pushUnique(
-      createEmptyStepInput('text', 'Measurable Outcomes & Success Criteria', {
-        id: `${step.id}-in-kpi`,
-        prompt: 'Define concrete numbers or milestones that confirm success.',
-      }),
-    );
-  } else if (/\b(invite copy|email draft|thank-you|recap|announcement|script|pitch|outline|bio|copy|proposal|brief|summary|plan|message|lessons)\b/.test(corpus)) {
-    let label = 'Draft / Written Deliverable';
-    if (/\binvite|invitation\b/.test(corpus)) label = 'Invitation Copy Draft';
-    else if (/\bthank-you|recap\b/.test(corpus)) label = 'Follow-Up & Recap Draft';
-    else if (/\bemail|announcement|message\b/.test(corpus)) label = 'Message / Email Draft';
-    else if (/\bscript|pitch\b/.test(corpus)) label = 'Script / Pitch Draft';
-    else if (/\boutline\b/.test(corpus)) label = 'Outline';
-    else if (/\bbrief|proposal\b/.test(corpus)) label = 'Brief / Proposal';
-    else if (/\blessons|feedback|retro\b/.test(corpus)) label = 'Feedback & Lessons Learned';
-
-    pushUnique(
-      createEmptyStepInput('text', label, {
-        id: `${step.id}-in-draft`,
-        prompt: 'Draft and refine your content directly inside this step.',
-      }),
-    );
-  }
-
-  // Table / matrix / schedule / contact list cues
-  if (
-    /\b(table|spreadsheet|matrix|budget|cost|quote|run-of-show|run of show|schedule|timeline|agenda|itinerary|contact list|vendor|supplier|roster|guest list|compar|rubric|sheet|tracker|breakdown)\b/.test(
-      corpus,
+  // Smart friendly labels for classic planning items
+  if (/\b(objective statement|1-sentence goal|one-sentence goal|mission statement|goal statement)\b/.test(lower)) {
+    label = 'Objective Statement';
+    type = 'text';
+    prompt = 'Write a clear, concise statement of what this step or project aims to achieve.';
+  } else if (/\b(measurable outcomes?|success criteria|win metric|kpi|metrics?)\b/.test(lower)) {
+    label = 'Measurable Outcomes';
+    type = 'text';
+    prompt = 'Pick 1–2 concrete numbers, milestones, or results that prove success.';
+  } else if (/\b(non-goals?|out of scope|out-of-scope)\b/.test(lower)) {
+    label = 'Non-Goals (Out of Scope)';
+    type = 'text';
+    prompt = 'List what you are intentionally leaving out for now to keep focus tight.';
+  } else if (/\b(image|photo|moodboard|mood board|mockup|wireframe|sketch|logo|banner|poster|flyer|cover art|visual|screenshot|thumbnail|diagram|artwork)\b/.test(lower)) {
+    type = 'image';
+    prompt = `Upload your visual, sketch, or reference image for: ${text}`;
+  } else if (/\b(platform link|join link|zoom|repo|github|figma|google doc|form link|rsvp link|url|website|landing page|recording)\b/.test(lower)) {
+    type = 'link';
+    prompt = `Paste the working link and title for: ${text}`;
+  } else if (
+    /\b(table|spreadsheet|matrix|budget|quote|run-of-show|run of show|schedule|timeline|agenda|itinerary|contact list|vendor|supplier|roster|guest list|compar|rubric|sheet|tracker|breakdown|cost|expense|max spend)\b/.test(
+      lower,
     )
   ) {
-    const spec = pickTableColumns(corpus);
-    pushUnique(
-      createEmptyStepInput('table', spec.label, {
-        id: `${step.id}-in-tbl`,
-        columns: spec.columns,
-        prompt: spec.prompt,
-      }),
-    );
+    type = 'table';
+    const spec = pickTableColumnsForText(lower);
+    columns = spec.columns;
+    prompt = spec.prompt;
+  } else if (/\b(checklist|packing list|shopping list|supplies list|materials list|questions list|ideas list|lessons)\b/.test(lower)) {
+    type = 'checklist';
+    prompt = `List each item you need for: ${text}`;
   }
 
-  // Image / visual / mockup / design cues
-  if (
-    /\b(image|photo|moodboard|mood board|mockup|wireframe|sketch|logo|banner|poster|flyer|cover art|visual|screenshot|thumbnail|diagram|branding|artwork|slides? deck)\b/.test(
-      corpus,
-    )
-  ) {
-    let label = 'Visual / Image Upload';
-    if (/\bmoodboard|mood board\b/.test(corpus)) label = 'Moodboard Image';
-    else if (/\bmockup|wireframe|prototype\b/.test(corpus)) label = 'Mockup / Wireframe';
-    else if (/\blogo|branding\b/.test(corpus)) label = 'Logo / Brand Visual';
-    else if (/\bposter|flyer|banner|thumbnail|cover art\b/.test(corpus)) label = 'Artwork / Graphic';
-    else if (/\bphoto\b/.test(corpus)) label = 'Photo Upload';
-    else if (/\bscreenshot\b/.test(corpus)) label = 'Screenshot';
-
-    pushUnique(
-      createEmptyStepInput('image', label, {
-        id: `${step.id}-in-img`,
-        prompt: 'Upload an image, sketch, or visual reference for this step.',
-      }),
-    );
-  }
-
-  // External link / doc / platform / repo cues
-  if (/\b(platform link|join link|zoom|repo|github|figma|deck|slides|google doc|form link|rsvp link|url|website|landing page|recording)\b/.test(corpus)) {
-    pushUnique(
-      createEmptyStepInput('link', 'Reference / Deliverable Link', {
-        id: `${step.id}-in-link`,
-        prompt: 'Paste the URL to the document, deck, design, or live link.',
-      }),
-    );
-  }
-
-  // Always guarantee at least one helpful written section per step so every step has a workspace
-  if (result.length === 0) {
-    pushUnique(
-      createEmptyStepInput('text', 'Step Draft & Deliverable', {
-        id: `${step.id}-in-work`,
-        prompt: 'Capture what you created or decided to complete this step.',
-      }),
-    );
-  }
-
-  return result;
+  const input = createEmptyStepInput(type, label, {
+    id,
+    prompt,
+    columns,
+    checklistItemIndex: idx,
+  });
+  input.miniRubric = inferMiniRubricForInput(input);
+  return input;
 }
 
-export function getEffectiveStepInputs(step: CoachStep): CoachStepInput[] {
-  if (Array.isArray(step.inputs)) {
-    return step.inputs;
+/**
+ * Legacy helper kept for fallback callers (returns 1-to-1 inputs for all checklist items).
+ */
+export function inferStepInputs(step: CoachStep): CoachStepInput[] {
+  if (Array.isArray(step.checklist) && step.checklist.length > 0) {
+    return step.checklist.map((item, idx) => inferInputForChecklistItem(item, idx, step));
   }
-  return inferStepInputs(step);
+
+  const fallback = createEmptyStepInput('text', 'Step Draft & Deliverable', {
+    id: `${step.id}-in-work`,
+    prompt: 'Capture what you created or decided to complete this step.',
+  });
+  fallback.miniRubric = inferMiniRubricForInput(fallback);
+  return [fallback];
+}
+
+function tokenizeForMatch(text: string): Set<string> {
+  const stopWords = new Set([
+    'the', 'and', 'for', 'with', 'your', 'this', 'that', 'from', 'into',
+    'clear', 'simple', 'list', 'write', 'draft', 'pick', 'set', 'add',
+    'create', 'build', 'make', 'step', 'item', 'section', 'written',
+  ]);
+  return new Set(
+    text
+      .toLowerCase()
+      .replace(/[^a-z0-9\s-]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 3 && !stopWords.has(w)),
+  );
+}
+
+function doesInputMatchChecklistItem(input: CoachStepInput, itemText: string, idx: number): boolean {
+  if (typeof input.checklistItemIndex === 'number') {
+    return input.checklistItemIndex === idx;
+  }
+  const inputTokens = tokenizeForMatch(input.label);
+  const itemTokens = tokenizeForMatch(itemText);
+  if (inputTokens.size === 0 || itemTokens.size === 0) return false;
+  let overlap = 0;
+  inputTokens.forEach((tok) => {
+    if (itemTokens.has(tok)) overlap += 1;
+  });
+  return overlap >= 1 && overlap >= Math.min(inputTokens.size, itemTokens.size) * 0.5;
+}
+
+/**
+ * Returns one interactive input card per Action Checklist assignment while
+ * preserving 100% of any existing saved user inputs and respecting dismissed items.
+ */
+export function getEffectiveStepInputs(step: CoachStep): CoachStepInput[] {
+  const dismissed = new Set(step.dismissedChecklistIndices ?? []);
+  const existing = Array.isArray(step.inputs) ? step.inputs : [];
+
+  if (!Array.isArray(step.checklist) || step.checklist.length === 0) {
+    if (existing.length > 0) return existing;
+    return Array.isArray(step.inputs) ? [] : inferStepInputs(step);
+  }
+
+  const claimedInputIds = new Set<string>();
+  const ordered: CoachStepInput[] = [];
+
+  step.checklist.forEach((itemText, idx) => {
+    if (dismissed.has(idx)) return;
+
+    const match = existing.find(
+      (inp) => !claimedInputIds.has(inp.id) && doesInputMatchChecklistItem(inp, itemText, idx),
+    );
+    if (match) {
+      claimedInputIds.add(match.id);
+      ordered.push(
+        typeof match.checklistItemIndex === 'number'
+          ? match
+          : { ...match, checklistItemIndex: idx },
+      );
+    } else {
+      ordered.push(inferInputForChecklistItem(itemText, idx, step));
+    }
+  });
+
+  // Preserve any extra custom / manually added inputs at the end
+  for (const inp of existing) {
+    if (!claimedInputIds.has(inp.id)) {
+      ordered.push(inp);
+    }
+  }
+
+  return ordered;
 }
 
 function shortGoal(goal: string): string {
@@ -273,6 +433,7 @@ export function inferStepExamples(step: CoachStep, goal: string): string[] {
   if (/\b(objective statement|1-sentence goal|one-sentence goal|mission|purpose|clarify)\b/.test(corpus)) {
     return [
       `Objective statement: "Successfully deliver ${g} on schedule by aligning core stakeholders, completing key milestones, and hitting our primary outcome."`,
+      `Measurable outcomes: "Hit 100% of core milestones within 30 days and achieve our target metric for ${g}."`,
       `Non-goal example: "Skip secondary polish or optional add-ons until the core version of ${g} is complete and tested."`,
     ];
   }
@@ -359,6 +520,7 @@ export function inferInputExample(
       if (c.includes('cons')) return 'Fewer customization options';
       if (c.includes('decision')) return 'Shortlist';
       if (c.includes('activity')) return `Kickoff for ${g}`;
+      if (c.includes('measured')) return 'Monthly dashboard check';
       if (idx === 0) return `Core item for ${g}`;
       return 'Add detail here';
     });
@@ -374,18 +536,17 @@ export function inferInputExample(
   }
 
   if (input.type === 'checklist') {
-    return `Example items:\n- Draft v1 for ${g}\n- Share with one reviewer for quick feedback\n- Finalize and mark step done`;
+    return `Example items:\n- Draft v1 for ${g}\n- Share with one reviewer for quick feedback\n- Finalize and mark task done`;
   }
 
-  // Text input examples
   if (labelLower.includes('objective')) {
     return `Deliver ${g} by setting clear scope, hitting key milestones on schedule, and achieving a measurable result without unnecessary extras.`;
   }
-  if (labelLower.includes('non-goal')) {
+  if (labelLower.includes('non-goal') || labelLower.includes('out of scope')) {
     return `- Out of scope for v1: nice-to-have polish that doesn't affect the core outcome of ${g}\n- Deferring optional add-ons until after initial feedback`;
   }
-  if (labelLower.includes('outcome') || labelLower.includes('success') || labelLower.includes('kpi')) {
-    return `- Complete 100% of must-have checklist items on time\n- Confirm positive feedback or sign-off from key stakeholders within 1 week`;
+  if (labelLower.includes('outcome') || labelLower.includes('success') || labelLower.includes('kpi') || labelLower.includes('metric')) {
+    return `1. Primary target: Hit a specific numeric goal for ${g} within 30 days.\n2. Quality check: Verify 100% of core checklist items and gather feedback from key stakeholders.`;
   }
   if (labelLower.includes('invite') || labelLower.includes('message') || labelLower.includes('email')) {
     return `Subject: You're invited — ${g}\n\nHi everyone,\nWe're moving forward with ${g}. Here's the date, key details, and what to bring. Please reply by Friday to confirm!`;
@@ -399,8 +560,11 @@ export function inferInputExample(
   if (labelLower.includes('feedback') || labelLower.includes('lessons')) {
     return `What worked well:\n- Starting with a clear draft saved time.\n\nWhat to improve next time:\n- Confirm dependencies 2 days earlier.`;
   }
+  if (labelLower.includes('quote') || labelLower.includes('vendor')) {
+    return `Primary option: Provider A — Est. cost, timeline, and terms.\nBackup option: Provider B — Compare price and turnaround.`;
+  }
 
-  return `Draft for "${step.title}": For ${g}, focus first on completing the core requirement, then jot down your key decision and next action.`;
+  return `For "${input.label}" (${step.title}): Outline the key decision, owner, and concrete next detail needed for ${g}.`;
 }
 
 export function isStepInputFilled(input: CoachStepInput): boolean {
@@ -422,8 +586,14 @@ export function isStepInputFilled(input: CoachStepInput): boolean {
 
 export function formatStepInputForNotes(input: CoachStepInput): string {
   if (!isStepInputFilled(input)) return '';
+
+  const rubricLine =
+    input.miniRubric && typeof input.miniRubric.score === 'number' && input.miniRubric.score > 0
+      ? `\nMini Rubric: ${input.miniRubric.score}/100 (${input.miniRubric.criteria.filter((c) => c.met).length}/${input.miniRubric.criteria.length} criteria met)`
+      : '';
+
   if (input.type === 'text') {
-    return `${input.label}:\n${(input.textValue || '').trim()}`;
+    return `${input.label}:\n${(input.textValue || '').trim()}${rubricLine}`;
   }
   if (input.type === 'table' && input.tableValue) {
     const header = `| ${input.tableValue.columns.join(' | ')} |`;
@@ -431,22 +601,22 @@ export function formatStepInputForNotes(input: CoachStepInput): string {
     const rows = input.tableValue.rows
       .filter((r) => r.some((cell) => cell.trim() !== ''))
       .map((r) => `| ${r.map((c) => c.trim().replace(/\n/g, ' ')).join(' | ')} |`);
-    return `${input.label}:\n${[header, divider, ...rows].join('\n')}`;
+    return `${input.label}:\n${[header, divider, ...rows].join('\n')}${rubricLine}`;
   }
   if (input.type === 'image' && input.imageValue) {
     const desc = input.imageValue.caption?.trim() || input.imageValue.fileName || 'Image attached';
-    return `${input.label}: [Image attached — ${desc}]`;
+    return `${input.label}: [Image attached — ${desc}]${rubricLine}`;
   }
   if (input.type === 'link') {
     const label = input.linkLabel?.trim();
     const url = (input.linkUrl || '').trim();
-    return `${input.label}: ${label ? `${label} (${url})` : url}`;
+    return `${input.label}: ${label ? `${label} (${url})` : url}${rubricLine}`;
   }
   if (input.type === 'checklist' && input.checklistValue) {
     const lines = input.checklistValue
       .filter((i) => i.text.trim() !== '')
       .map((i) => `- [${i.done ? 'x' : ' '}] ${i.text.trim()}`);
-    return `${input.label}:\n${lines.join('\n')}`;
+    return `${input.label}:\n${lines.join('\n')}${rubricLine}`;
   }
   return '';
 }

@@ -1,5 +1,7 @@
 import { useRef, useState } from 'react';
 import {
+  AlertCircle,
+  Award,
   CheckCircle2,
   Circle,
   ExternalLink,
@@ -8,6 +10,7 @@ import {
   Lightbulb,
   Link2,
   ListChecks,
+  Loader2,
   Plus,
   Sparkles,
   Table2,
@@ -15,18 +18,29 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { CoachStep, CoachStepInput, CoachStepInputType } from '../types/project';
+import { evaluateCoachInputItem } from '../services/geminiClient';
+import type {
+  CoachMiniRubric,
+  CoachMode,
+  CoachStep,
+  CoachStepInput,
+  CoachStepInputType,
+} from '../types/project';
 import {
   compressImageFileToDataUrl,
+  computeMiniRubricScore,
   createEmptyStepInput,
   inferInputExample,
+  inferMiniRubricForInput,
   isStepInputFilled,
 } from '../utils/coachInputs';
+import { getScoreTone } from '../utils/coachRubric';
 import { sanitizeExternalUrl } from '../utils/dateAndExport';
 
 interface StepDeliverablesPanelProps {
   inputs: CoachStepInput[];
-  onChange: (nextInputs: CoachStepInput[]) => void;
+  onChange: (nextInputs: CoachStepInput[], dismissedChecklistIndex?: number) => void;
+  mode?: CoachMode;
   step?: CoachStep;
   goal?: string;
   linkedProject?: boolean;
@@ -62,6 +76,7 @@ function TypeIcon({ type, className = 'w-3.5 h-3.5' }: { type: CoachStepInputTyp
 export function StepDeliverablesPanel({
   inputs,
   onChange,
+  mode = 'offline',
   step,
   goal = '',
   linkedProject = false,
@@ -70,10 +85,21 @@ export function StepDeliverablesPanel({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadingId, setUploadingId] = useState<string | null>(null);
   const [openExampleIds, setOpenExampleIds] = useState<Record<string, boolean>>({});
+  const [openRubricIds, setOpenRubricIds] = useState<Record<string, boolean>>({});
+  const [evaluatingInputId, setEvaluatingInputId] = useState<string | null>(null);
+  const [inputEvalErrors, setInputEvalErrors] = useState<Record<string, string>>({});
   const fileRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   const toggleExample = (id: string) => {
     setOpenExampleIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const toggleRubric = (id: string) => {
+    setOpenRubricIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const updateInput = (id: string, patch: (curr: CoachStepInput) => CoachStepInput) => {
+    onChange(inputs.map((inp) => (inp.id === id ? patch(inp) : inp)));
   };
 
   const handleUseStarter = (inp: CoachStepInput, exampleText: string) => {
@@ -114,11 +140,44 @@ export function StepDeliverablesPanel({
     setOpenExampleIds((prev) => ({ ...prev, [inp.id]: false }));
   };
 
-  const filledCount = inputs.filter(isStepInputFilled).length;
-
-  const updateInput = (id: string, patch: (curr: CoachStepInput) => CoachStepInput) => {
-    onChange(inputs.map((inp) => (inp.id === id ? patch(inp) : inp)));
+  const handleToggleRubricCriterion = (inp: CoachStepInput, criterionId: string) => {
+    const currentRubric = inferMiniRubricForInput(inp);
+    const nextCriteria = currentRubric.criteria.map((c) =>
+      c.id === criterionId ? { ...c, met: !c.met } : c,
+    );
+    const nextRubric: CoachMiniRubric = {
+      ...currentRubric,
+      criteria: nextCriteria,
+      score: computeMiniRubricScore({ ...currentRubric, criteria: nextCriteria }),
+      mode: 'self',
+      evaluatedAt: new Date().toISOString(),
+    };
+    updateInput(inp.id, (curr) => ({ ...curr, miniRubric: nextRubric }));
   };
+
+  const handleEvaluateInputWithAi = async (inp: CoachStepInput) => {
+    if (!step) return;
+    setEvaluatingInputId(inp.id);
+    setInputEvalErrors((prev) => {
+      const copy = { ...prev };
+      delete copy[inp.id];
+      return copy;
+    });
+    try {
+      const result = await evaluateCoachInputItem({ goal, step, input: inp });
+      updateInput(inp.id, (curr) => ({ ...curr, miniRubric: result }));
+      setOpenRubricIds((prev) => ({ ...prev, [inp.id]: true }));
+    } catch (err: unknown) {
+      setInputEvalErrors((prev) => ({
+        ...prev,
+        [inp.id]: err instanceof Error ? err.message : 'Unable to check this task right now.',
+      }));
+    } finally {
+      setEvaluatingInputId(null);
+    }
+  };
+
+  const filledCount = inputs.filter(isStepInputFilled).length;
 
   const handleAddInput = (type: CoachStepInputType) => {
     const labelMap: Record<CoachStepInputType, string> = {
@@ -129,12 +188,18 @@ export function StepDeliverablesPanel({
       checklist: 'Deliverable List',
     };
     const next = createEmptyStepInput(type, labelMap[type]);
+    next.miniRubric = inferMiniRubricForInput(next);
     onChange([...inputs, next]);
     setShowAddMenu(false);
   };
 
-  const handleRemoveInput = (id: string) => {
-    onChange(inputs.filter((inp) => inp.id !== id));
+  const handleRemoveInput = (inp: CoachStepInput) => {
+    const dismissedIdx =
+      typeof inp.checklistItemIndex === 'number' ? inp.checklistItemIndex : undefined;
+    onChange(
+      inputs.filter((item) => item.id !== inp.id),
+      dismissedIdx,
+    );
   };
 
   const handleImageSelect = async (id: string, file: File | null) => {
@@ -166,7 +231,7 @@ export function StepDeliverablesPanel({
     <div className="space-y-3 pt-1">
       {/* Header Row */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
             Your Inputs for This Step
           </h4>
@@ -229,22 +294,34 @@ export function StepDeliverablesPanel({
         </div>
       )}
 
-      {/* Input Cards */}
+      {/* Input Cards (1 per Action Checklist task + any custom additions) */}
       <div className="space-y-3">
         {inputs.map((inp) => {
           const filled = isStepInputFilled(inp);
           const safeLink = inp.linkUrl ? sanitizeExternalUrl(inp.linkUrl) : '';
           const exampleText = step ? inferInputExample(inp, step, goal) : inp.example?.trim() || '';
           const showExample = Boolean(openExampleIds[inp.id]);
+          const showRubric = Boolean(openRubricIds[inp.id]);
+          const rubric = inferMiniRubricForInput(inp);
+          const metCount = rubric.criteria.filter((c) => c.met).length;
+          const rubricScore =
+            typeof rubric.score === 'number'
+              ? rubric.score
+              : computeMiniRubricScore(rubric);
+          const hasRubricActivity = metCount > 0 || rubric.mode === 'ai';
+          const scoreTone = hasRubricActivity ? getScoreTone(rubricScore) : null;
           const canApplyStarter =
             inp.type === 'text' || inp.type === 'table' || inp.type === 'checklist';
+          const isEvaluatingThis = evaluatingInputId === inp.id;
+          const evalError = inputEvalErrors[inp.id];
 
           return (
             <div
               key={inp.id}
-              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 p-3.5 space-y-2.5"
+              id={`coach-input-${inp.id}`}
+              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 p-3.5 space-y-2.5 scroll-mt-4"
             >
-              {/* Card Header: editable title + example toggle + remove */}
+              {/* Row 1: Full-width editable label (never clips on mobile) + Delete */}
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0 flex-1">
                   <span
@@ -256,6 +333,11 @@ export function StepDeliverablesPanel({
                   >
                     <TypeIcon type={inp.type} className="w-3.5 h-3.5" />
                   </span>
+                  {typeof inp.checklistItemIndex === 'number' && (
+                    <span className="shrink-0 px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-[10px] font-mono font-semibold text-slate-600 dark:text-slate-300">
+                      #{inp.checklistItemIndex + 1}
+                    </span>
+                  )}
                   <input
                     type="text"
                     value={inp.label}
@@ -263,34 +345,54 @@ export function StepDeliverablesPanel({
                       updateInput(inp.id, (curr) => ({ ...curr, label: e.target.value }))
                     }
                     aria-label="Input section label"
-                    className="flex-1 min-w-0 bg-transparent text-xs font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:underline decoration-slate-300 dark:decoration-slate-600"
+                    className="flex-1 min-w-0 bg-transparent text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:underline decoration-slate-300 dark:decoration-slate-600"
                   />
                 </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  {exampleText && (
-                    <button
-                      type="button"
-                      onClick={() => toggleExample(inp.id)}
-                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
-                        showExample
-                          ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300'
-                          : 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40'
-                      }`}
-                    >
-                      <Lightbulb className="w-3 h-3" />
-                      <span>{showExample ? 'Hide example' : 'Show example'}</span>
-                    </button>
-                  )}
+                <button
+                  type="button"
+                  onClick={() => handleRemoveInput(inp)}
+                  title="Remove input section"
+                  aria-label={`Remove ${inp.label}`}
+                  className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {/* Row 2: Compact wrapped toolbar for Example & Mini Rubric */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {exampleText && (
                   <button
                     type="button"
-                    onClick={() => handleRemoveInput(inp.id)}
-                    title="Remove input section"
-                    aria-label={`Remove ${inp.label}`}
-                    className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer shrink-0"
+                    onClick={() => toggleExample(inp.id)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer border ${
+                      showExample
+                        ? 'border-indigo-200 bg-indigo-100 text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300'
+                        : 'border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40'
+                    }`}
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Lightbulb className="w-3 h-3 shrink-0" />
+                    <span>{showExample ? 'Hide example' : 'Show example'}</span>
                   </button>
-                </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => toggleRubric(inp.id)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer border ${
+                    showRubric
+                      ? 'border-slate-900/20 bg-slate-900 text-white dark:border-slate-100/30 dark:bg-slate-100 dark:text-slate-900'
+                      : scoreTone
+                        ? scoreTone.badgeClass
+                        : 'border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Award className="w-3 h-3 shrink-0" />
+                  <span>
+                    Mini Rubric ({metCount}/{rubric.criteria.length}
+                    {hasRubricActivity ? ` · ${rubricScore}/100` : ''})
+                  </span>
+                </button>
               </div>
 
               {inp.prompt && (
@@ -299,9 +401,10 @@ export function StepDeliverablesPanel({
                 </p>
               )}
 
+              {/* Expandable Sample Example */}
               {showExample && exampleText && (
                 <div className="rounded-lg border border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/60 dark:bg-indigo-950/30 p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
                       <Sparkles className="w-3 h-3" />
                       <span>Sample Example</span>
@@ -319,6 +422,95 @@ export function StepDeliverablesPanel({
                   <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-line leading-relaxed">
                     {exampleText}
                   </p>
+                </div>
+              )}
+
+              {/* Expandable Per-Task Mini Rubric */}
+              {showRubric && (
+                <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                        Task Mini Rubric
+                      </span>
+                      <span
+                        className={`text-xs font-mono font-bold tabular-nums ${
+                          scoreTone ? scoreTone.textClass : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {rubricScore}/100
+                      </span>
+                    </div>
+
+                    {mode === 'ai' && step && (
+                      <button
+                        type="button"
+                        disabled={isEvaluatingThis}
+                        onClick={() => void handleEvaluateInputWithAi(inp)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium text-white bg-indigo-600 hover:bg-indigo-700 cursor-pointer disabled:opacity-60"
+                      >
+                        {isEvaluatingThis ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3 h-3" />
+                        )}
+                        <span>{isEvaluatingThis ? 'Checking...' : 'Check with AI'}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    {rubric.criteria.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => handleToggleRubricCriterion(inp, c.id)}
+                        className={`w-full flex items-start gap-2 text-left px-2.5 py-2 rounded-md border transition-colors cursor-pointer ${
+                          c.met
+                            ? 'border-emerald-200/80 bg-emerald-50/60 dark:border-emerald-900/60 dark:bg-emerald-950/25'
+                            : 'border-slate-200/80 bg-slate-50/40 dark:border-slate-800 dark:bg-slate-950/40 hover:bg-slate-100/60 dark:hover:bg-slate-800/40'
+                        }`}
+                      >
+                        {c.met ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 mt-0.5 shrink-0" />
+                        ) : (
+                          <Circle className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0" />
+                        )}
+                        <div className="min-w-0">
+                          <p
+                            className={`text-xs leading-snug ${
+                              c.met
+                                ? 'font-medium text-emerald-800 dark:text-emerald-300'
+                                : 'text-slate-800 dark:text-slate-200'
+                            }`}
+                          >
+                            {c.label}
+                          </p>
+                          {c.tip && (
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                              {c.tip}
+                            </p>
+                          )}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+
+                  {rubric.aiFeedback && (
+                    <div className="rounded-md bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-900/60 px-2.5 py-2 text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                      <span className="font-semibold text-indigo-700 dark:text-indigo-300">
+                        Coach Feedback:{' '}
+                      </span>
+                      {rubric.aiFeedback}
+                    </div>
+                  )}
+
+                  {evalError && (
+                    <div className="flex items-start gap-1.5 text-[11px] text-rose-600 dark:text-rose-400">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span>{evalError}</span>
+                    </div>
+                  )}
                 </div>
               )}
 

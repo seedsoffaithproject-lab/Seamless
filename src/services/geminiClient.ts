@@ -1,6 +1,7 @@
 import type {
   CoachDepth,
   CoachEvaluationCriterion,
+  CoachMiniRubric,
   CoachSession,
   CoachSource,
   CoachStep,
@@ -16,9 +17,11 @@ import type {
   TaskRecommendation,
 } from '../types/project';
 import {
+  buildMiniRubricFromLabels,
   createEmptyStepInput,
   formatStepInputForNotes,
   getEffectiveStepInputs,
+  inferMiniRubricForInput,
   inferStepInputs,
 } from '../utils/coachInputs';
 import { ACADEMIC_RUBRIC_CRITERIA } from '../utils/coachRubric';
@@ -993,18 +996,20 @@ Respond ONLY with a valid JSON object (no extra commentary before or after) matc
       "suggestedDueDays": 2,
       "inputs": [
         {
+          "checklistItemIndex": 0,
           "type": "text | table | image | link | checklist",
-          "label": "Short deliverable label (e.g. Objective Statement, Budget Breakdown Table, Moodboard Image)",
+          "label": "Short deliverable label matching that exact checklist item (e.g. Objective Statement, Measurable Outcomes, Non-Goals, Budget Breakdown Table)",
           "prompt": "1 concise sentence explaining what the user should fill in or upload",
           "example": "A concrete starter example tailored to the user's exact goal (for tables, show one sample row separated by ' | ' matching the columns)",
-          "columns": ["Optional 2-5 column headers ONLY when type is table, e.g. Item, Owner, Cost, Status"]
+          "columns": ["Optional 2-5 column headers ONLY when type is table, e.g. Item, Owner, Cost, Status"],
+          "miniRubricCriteria": ["3 short, specific checkable criteria showing what makes THIS single task answer great"]
         }
       ]
     }
   ]
 }
 
-For each step, provide 2 concrete goal-specific "examples" and 1 to 3 matching "inputs" tied directly to what the step asks the user to create (each input having a tailored "example" the user can learn from or use as a starter). Use "text" for an objective statement/draft/summary/criteria, "table" for a schedule/budget/comparison/vendor list/roster, "image" for a mockup/logo/moodboard/photo/diagram, "link" for a doc/deck/repo/website URL, "checklist" for a custom deliverable list.
+CRITICAL: Every single item in "checklist" MUST have its own matching object in "inputs" (same count and order, with "checklistItemIndex": 0, 1, 2...). Each input needs a concrete goal-specific "example" and 3 crisp "miniRubricCriteria" tailored to that assignment. Use "text" for statements/outcomes/non-goals/drafts/summaries, "table" for schedules/budgets/comparisons/vendor lists/rosters, "image" for mockups/logos/moodboards/photos/diagrams, "link" for docs/decks/repos/URLs, and "checklist" for custom lists.
 Make sure steps are ordered chronologically with increasing suggestedDueDays integers starting from 1.`;
 
   const { text, sources, searchQueries } = await callGeminiWithSearch(prompt);
@@ -1034,7 +1039,7 @@ Make sure steps are ordered chronologically with increasing suggestedDueDays int
         const rawInputs = Array.isArray(s.inputs) ? s.inputs : [];
         const normalizedInputs: CoachStepInput[] = rawInputs
           .filter((inp): inp is Record<string, unknown> => Boolean(inp && typeof inp === 'object'))
-          .slice(0, 4)
+          .slice(0, 6)
           .map((inp, inpIdx) => {
             const rawType = typeof inp.type === 'string' ? inp.type.trim().toLowerCase() : 'text';
             const inputType: CoachStepInputType = validInputTypes.has(rawType as CoachStepInputType)
@@ -1046,12 +1051,29 @@ Make sure steps are ordered chronologically with increasing suggestedDueDays int
             const columns = Array.isArray(inp.columns)
               ? inp.columns.filter((c): c is string => typeof c === 'string' && c.trim() !== '')
               : undefined;
-            return createEmptyStepInput(inputType, label, {
+            const rawIdx = typeof inp.checklistItemIndex === 'number' ? inp.checklistItemIndex : inpIdx;
+            const rubricLabels = Array.isArray(inp.miniRubricCriteria)
+              ? inp.miniRubricCriteria
+                  .filter((r): r is string => typeof r === 'string' && r.trim() !== '')
+                  .slice(0, 3)
+                  .map((r) => ({ label: r.trim() }))
+              : [];
+
+            const built = createEmptyStepInput(inputType, label, {
               id: `${stepId}-in-${inpIdx}`,
               prompt: promptText,
               example: exampleText,
               columns,
+              checklistItemIndex: Math.max(0, Math.round(rawIdx)),
+              miniRubric:
+                rubricLabels.length > 0
+                  ? buildMiniRubricFromLabels(rubricLabels, `${stepId}-in-${inpIdx}`)
+                  : undefined,
             });
+            if (!built.miniRubric) {
+              built.miniRubric = inferMiniRubricForInput(built);
+            }
+            return built;
           });
 
         const parsedExamples = Array.isArray(s.examples)
@@ -1319,5 +1341,86 @@ Provide:
     evaluatedAt: new Date().toISOString(),
   };
 }
+
+/**
+ * Evaluates a single task input card against its 3-criterion mini rubric.
+ */
+export async function evaluateCoachInputItem(params: {
+  goal: string;
+  step: CoachStep;
+  input: CoachStepInput;
+}): Promise<CoachMiniRubric> {
+  const { goal, step, input } = params;
+  const rubric = inferMiniRubricForInput(input);
+  const formatted = formatStepInputForNotes(input) || '(Empty — no answer provided yet)';
+
+  const imageParts: Array<Record<string, unknown>> = [];
+  if (input.type === 'image' && input.imageValue?.dataUrl) {
+    const part = parseDataUrlToInlinePart(input.imageValue.dataUrl);
+    if (part) imageParts.push(part);
+  }
+
+  const criteriaLines = rubric.criteria
+    .map((c, idx) => `${idx}: "${c.label}"${c.tip ? ` (hint: ${c.tip})` : ''}`)
+    .join('\n');
+
+  const prompt = `You are a constructive coach checking one specific project task deliverable against its mini rubric.
+Be fair and honest—do not mark a criterion as met if the answer is blank, vague, or missing key specifics.
+
+Overall Goal: "${goal.trim()}"
+Step: "${step.title}"
+Task / Input Section: "${input.label}"
+Task Instruction: ${input.prompt || step.summary}
+
+User's Answer:
+${formatted}
+
+Mini Rubric Criteria (return met: true/false for each index):
+${criteriaLines}
+
+Respond with JSON containing:
+- score: integer 0-100 reflecting overall quality of this single answer
+- metFlags: boolean array matching the criteria order above
+- feedback: 1 to 2 crisp, encouraging sentences with the single best improvement to make next.`;
+
+  const raw = await callGeminiStructured<{
+    score?: number;
+    metFlags?: boolean[];
+    feedback?: string;
+  }>(
+    prompt,
+    {
+      type: 'OBJECT',
+      properties: {
+        score: { type: 'INTEGER' },
+        metFlags: {
+          type: 'ARRAY',
+          items: { type: 'BOOLEAN' },
+        },
+        feedback: { type: 'STRING' },
+      },
+      required: ['score', 'metFlags', 'feedback'],
+    },
+    imageParts,
+  );
+
+  const updatedCriteria = rubric.criteria.map((c, idx) => ({
+    ...c,
+    met: Boolean(raw.metFlags?.[idx]),
+  }));
+  const clampedScore = Math.max(0, Math.min(100, Math.round(Number(raw.score) || 0)));
+
+  return {
+    criteria: updatedCriteria,
+    score: clampedScore,
+    mode: 'ai',
+    aiFeedback:
+      typeof raw.feedback === 'string' && raw.feedback.trim()
+        ? raw.feedback.trim()
+        : `Scored ${clampedScore}/100 on this task.`,
+    evaluatedAt: new Date().toISOString(),
+  };
+}
+
 
 

@@ -461,12 +461,29 @@ export interface CoachStepInputImage {
   fileName?: string;
 }
 
+export interface CoachMiniRubricCriterion {
+  id: string;
+  label: string;
+  met: boolean;
+  tip?: string;
+}
+
+export interface CoachMiniRubric {
+  criteria: CoachMiniRubricCriterion[];
+  score?: number; // 0-100
+  mode?: 'self' | 'ai';
+  aiFeedback?: string;
+  evaluatedAt?: string;
+}
+
 export interface CoachStepInput {
   id: string;
   type: CoachStepInputType;
   label: string;
   prompt?: string;
   example?: string;
+  checklistItemIndex?: number;
+  miniRubric?: CoachMiniRubric;
   textValue?: string;
   tableValue?: CoachStepInputTable;
   imageValue?: CoachStepInputImage;
@@ -509,6 +526,7 @@ export interface CoachStep {
   completed: boolean;
   notes?: string;
   inputs?: CoachStepInput[];
+  dismissedChecklistIndices?: number[];
   evaluation?: CoachStepEvaluation;
   followUps?: CoachFollowUp[];
 }

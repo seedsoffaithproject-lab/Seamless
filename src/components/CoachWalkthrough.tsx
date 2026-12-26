@@ -135,10 +135,25 @@ export function CoachWalkthrough({
     updateSteps(nextSteps);
   };
 
-  const handleStepInputsChange = (stepId: string, nextStepInputs: CoachStepInput[]) => {
-    const nextSteps = session.steps.map((s) =>
-      s.id === stepId ? { ...s, inputs: nextStepInputs } : s,
-    );
+  const handleStepInputsChange = (
+    stepId: string,
+    nextStepInputs: CoachStepInput[],
+    dismissedChecklistIndex?: number,
+  ) => {
+    const nextSteps = session.steps.map((s) => {
+      if (s.id !== stepId) return s;
+      const existingDismissed = s.dismissedChecklistIndices ?? [];
+      const nextDismissed =
+        typeof dismissedChecklistIndex === 'number' &&
+        !existingDismissed.includes(dismissedChecklistIndex)
+          ? [...existingDismissed, dismissedChecklistIndex]
+          : existingDismissed;
+      return {
+        ...s,
+        inputs: nextStepInputs,
+        ...(nextDismissed.length > 0 ? { dismissedChecklistIndices: nextDismissed } : {}),
+      };
+    });
     updateSteps(nextSteps);
   };
 
@@ -705,32 +720,53 @@ export function CoachWalkthrough({
                   <div className="space-y-1.5">
                     {currentStep.checklist.map((item, idx) => {
                       const checked = currentStep.checkedItems.includes(idx);
+                      const matchingInput = getEffectiveStepInputs(currentStep).find(
+                        (inp) => inp.checklistItemIndex === idx,
+                      );
                       return (
-                        <button
+                        <div
                           key={`${currentStep.id}-chk-${idx}`}
-                          type="button"
-                          onClick={() => handleToggleChecklistItem(currentStep.id, idx)}
-                          className={`w-full flex items-start gap-2.5 text-left px-3 py-2.5 rounded-lg border transition-colors cursor-pointer ${
+                          className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 transition-colors ${
                             checked
                               ? 'border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/50 dark:bg-emerald-950/20'
                               : 'border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/30 hover:bg-slate-50 dark:hover:bg-slate-800/40'
                           }`}
                         >
-                          {checked ? (
-                            <CheckCircle2 className="w-4 h-4 text-emerald-500 mt-0.5 shrink-0" />
-                          ) : (
-                            <Circle className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
-                          )}
-                          <span
-                            className={`text-sm leading-snug ${
-                              checked
-                                ? 'line-through text-slate-400 dark:text-slate-500'
-                                : 'text-slate-800 dark:text-slate-200'
-                            }`}
+                          <button
+                            type="button"
+                            onClick={() => handleToggleChecklistItem(currentStep.id, idx)}
+                            className="flex-1 min-w-0 flex items-start gap-2.5 text-left cursor-pointer"
                           >
-                            {item}
-                          </span>
-                        </button>
+                            {checked ? (
+                              <CheckCircle2 className="w-4 h-4 text-emerald-500 mt-0.5 shrink-0" />
+                            ) : (
+                              <Circle className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
+                            )}
+                            <span
+                              className={`text-sm leading-snug ${
+                                checked
+                                  ? 'line-through text-slate-400 dark:text-slate-500'
+                                  : 'text-slate-800 dark:text-slate-200'
+                              }`}
+                            >
+                              {item}
+                            </span>
+                          </button>
+                          {matchingInput && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const el = document.getElementById(
+                                  `coach-input-${matchingInput.id}`,
+                                );
+                                el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                              }}
+                              className="shrink-0 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-medium text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 cursor-pointer"
+                            >
+                              Input ↓
+                            </button>
+                          )}
+                        </div>
                       );
                     })}
                   </div>
@@ -799,10 +835,13 @@ export function CoachWalkthrough({
                 );
               })()}
 
-              {/* Dynamic Step Deliverable Inputs (text, table, image, link, list) */}
+              {/* Dynamic Step Deliverable Inputs (1 per Action Checklist task) */}
               <StepDeliverablesPanel
                 inputs={getEffectiveStepInputs(currentStep)}
-                onChange={(nextInputs) => handleStepInputsChange(currentStep.id, nextInputs)}
+                onChange={(nextInputs, dismissedIdx) =>
+                  handleStepInputsChange(currentStep.id, nextInputs, dismissedIdx)
+                }
+                mode={session.mode}
                 step={currentStep}
                 goal={session.goal}
                 linkedProject={Boolean(linkedProject)}
