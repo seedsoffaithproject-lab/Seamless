@@ -1,6 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 
-const MODEL_NAME = 'gemini-helium';
+const PRIMARY_MODEL = 'gemini-helium';
+const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 const ALLOWED_IMAGE_MIMES = new Set([
   'image/png',
   'image/jpeg',
@@ -40,6 +41,16 @@ function getAiClient(): GoogleGenAI {
     apiKey,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
+}
+
+function isQuotaError(err: unknown): boolean {
+  const anyErr = err as { statusCode?: number; status?: number; message?: string };
+  const statusCandidate = Number(anyErr?.statusCode || anyErr?.status);
+  const rawMsg = typeof anyErr?.message === 'string' ? anyErr.message : '';
+  return (
+    statusCandidate === 429 ||
+    /RESOURCE_EXHAUSTED|429|quota|rate limit/i.test(rawMsg)
+  );
 }
 
 function normalizeSchemaTypes(node: unknown): unknown {
@@ -99,11 +110,11 @@ function extractApiError(err: unknown): { status: number; message: string } {
       message: 'Please check your GEMINI_API_KEY in Vercel Environment Variables (or Settings > Secrets) and try again.',
     };
   }
-  if (/RESOURCE_EXHAUSTED|429|quota/i.test(rawMsg) || statusCandidate === 429) {
+  if (isQuotaError(err)) {
     return {
       status: 429,
       message:
-        'AI quota or rate limit reached. Free-tier keys have limited quota (especially for Web Search). Wait a minute or enable billing on your Gemini API key in Google AI Studio.',
+        'AI quota or rate limit reached on your Gemini API key. Wait a minute or enable billing in Google AI Studio to raise your daily limit.',
     };
   }
   return {
@@ -144,6 +155,47 @@ export function parseRequestBody(rawBody: unknown): Record<string, unknown> {
     : {};
 }
 
+function extractUrlCitations(
+  interaction: {
+    steps?: Array<{
+      type?: string;
+      content?: Array<{
+        type?: string;
+        annotations?: Array<{ type?: string; url?: string; title?: string }>;
+      }>;
+    }>;
+  },
+): Array<{ title: string; url: string }> {
+  const seenUrls = new Set<string>();
+  const sources: Array<{ title: string; url: string }> = [];
+  for (const step of interaction.steps ?? []) {
+    if (step.type === 'model_output') {
+      for (const block of step.content ?? []) {
+        if (block.type === 'text') {
+          for (const ann of block.annotations ?? []) {
+            if (ann.type === 'url_citation' && ann.url) {
+              const safeUrl = sanitizeHttpUrl(ann.url);
+              if (!safeUrl || seenUrls.has(safeUrl)) continue;
+              seenUrls.add(safeUrl);
+              let fallbackHost = safeUrl;
+              try {
+                fallbackHost = new URL(safeUrl).hostname.replace(/^www\./, '');
+              } catch {
+                // Keep URL fallback
+              }
+              sources.push({
+                title: (ann.title || fallbackHost).trim(),
+                url: safeUrl,
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+  return sources;
+}
+
 export async function runStructuredGemini(rawBody: unknown): Promise<HandlerResult> {
   try {
     const body = parseRequestBody(rawBody);
@@ -173,18 +225,46 @@ export async function runStructuredGemini(rawBody: unknown): Promise<HandlerResu
           ]
         : prompt;
 
-    const interaction = await ai.interactions.create({
-      model: MODEL_NAME,
-      input,
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema,
-      },
-    });
+    const modelsToTry = [PRIMARY_MODEL, FALLBACK_MODEL];
+    let lastError: unknown = null;
+    let outputText = '';
+    let gotResponse = false;
 
-    const jsonText = interaction.output_text?.trim();
+    for (const model of modelsToTry) {
+      try {
+        // Use maxRetries: 0 so a free-tier 429 fails fast (~200ms) and moves to fallback
+        // instead of hanging Vercel serverless functions during SDK backoff retries.
+        const interaction = await ai.interactions.create(
+          {
+            model,
+            input,
+            store: false,
+            stream: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema,
+            },
+          },
+          { maxRetries: 0 },
+        );
+        outputText = interaction.output_text?.trim() || '';
+        gotResponse = true;
+        break;
+      } catch (err: unknown) {
+        lastError = err;
+        if (isQuotaError(err)) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    if (!gotResponse) {
+      throw lastError ?? new Error('AI request failed.');
+    }
+
+    const jsonText = outputText;
     if (!jsonText) {
       return {
         status: 502,
@@ -216,48 +296,70 @@ export async function runSearchGemini(rawBody: unknown): Promise<HandlerResult> 
     }
 
     const ai = getAiClient();
-    const interaction = await ai.interactions.create({
-      model: MODEL_NAME,
-      input: prompt,
-      tools: [{ type: 'google_search' }],
-      store: false,
-    });
 
-    const text = interaction.output_text?.trim() || '';
+    // Free-tier keys hit tight daily quotas on gemini-helium (20 req/day) and google_search.
+    // Fail fast with maxRetries: 0, try grounded search first, then fall back to direct
+    // Gemini reasoning so Coach keeps working smoothly without hanging or failing outright.
+    const attempts: Array<{ model: string; useSearch: boolean }> = [
+      { model: PRIMARY_MODEL, useSearch: true },
+      { model: FALLBACK_MODEL, useSearch: true },
+      { model: PRIMARY_MODEL, useSearch: false },
+      { model: FALLBACK_MODEL, useSearch: false },
+    ];
+
+    let lastError: unknown = null;
+    let outputText = '';
+    let sources: Array<{ title: string; url: string }> = [];
+    let gotResponse = false;
+    let usedSearch = false;
+    let usedModel = PRIMARY_MODEL;
+
+    for (const attempt of attempts) {
+      try {
+        const effectivePrompt = attempt.useSearch
+          ? prompt
+          : `${prompt}\n\n(Note: Live web search is unavailable on this request due to API quota. Answer thoroughly using your best practical knowledge and do not invent URLs.)`;
+
+        const interaction = await ai.interactions.create(
+          {
+            model: attempt.model,
+            input: effectivePrompt,
+            ...(attempt.useSearch ? { tools: [{ type: 'google_search' as const }] } : {}),
+            store: false,
+            stream: false,
+          },
+          { maxRetries: 0 },
+        );
+        outputText = interaction.output_text?.trim() || '';
+        sources = attempt.useSearch ? extractUrlCitations(interaction) : [];
+        usedSearch = attempt.useSearch;
+        usedModel = attempt.model;
+        gotResponse = true;
+        break;
+      } catch (err: unknown) {
+        lastError = err;
+        if (isQuotaError(err)) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    if (!gotResponse) {
+      throw lastError ?? new Error('AI request failed.');
+    }
+
+    const text = outputText;
     if (!text) {
       return {
         status: 502,
-        body: { error: 'AI returned no grounded content. Please try again.' },
+        body: { error: 'AI returned no content. Please try again.' },
       };
     }
 
-    const seenUrls = new Set<string>();
-    const sources: Array<{ title: string; url: string }> = [];
-    for (const step of interaction.steps ?? []) {
-      if (step.type === 'model_output') {
-        for (const block of step.content ?? []) {
-          if (block.type === 'text') {
-            for (const ann of block.annotations ?? []) {
-              if (ann.type === 'url_citation' && ann.url) {
-                const safeUrl = sanitizeHttpUrl(ann.url);
-                if (!safeUrl || seenUrls.has(safeUrl)) continue;
-                seenUrls.add(safeUrl);
-                let fallbackHost = safeUrl;
-                try {
-                  fallbackHost = new URL(safeUrl).hostname.replace(/^www\./, '');
-                } catch {
-                  // Keep URL fallback
-                }
-                sources.push({
-                  title: (ann.title || fallbackHost).trim(),
-                  url: safeUrl,
-                });
-              }
-            }
-          }
-        }
-      }
-    }
+    const fallbackNotice = usedSearch
+      ? undefined
+      : 'Generated with Gemini AI directly (live Web Search quota was reached on this API key, so web source links were omitted).';
 
     return {
       status: 200,
@@ -265,6 +367,9 @@ export async function runSearchGemini(rawBody: unknown): Promise<HandlerResult> 
         text,
         sources,
         searchQueries: [],
+        webSearchUsed: usedSearch,
+        modelUsed: usedModel,
+        ...(fallbackNotice ? { fallbackNotice } : {}),
       },
     };
   } catch (err: unknown) {

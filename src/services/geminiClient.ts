@@ -712,6 +712,7 @@ async function callGeminiWithSearch(prompt: string): Promise<{
   text: string;
   sources: CoachSource[];
   searchQueries: string[];
+  fallbackNotice?: string;
 }> {
   let response: Response;
   try {
@@ -733,6 +734,7 @@ async function callGeminiWithSearch(prompt: string): Promise<{
     text?: string;
     sources?: CoachSource[];
     searchQueries?: string[];
+    fallbackNotice?: string;
     error?: string;
   } | null = null;
   try {
@@ -768,6 +770,10 @@ async function callGeminiWithSearch(prompt: string): Promise<{
     text,
     sources: safeSources,
     searchQueries: Array.isArray(parsed?.searchQueries) ? parsed.searchQueries : [],
+    fallbackNotice:
+      typeof parsed?.fallbackNotice === 'string' && parsed.fallbackNotice.trim()
+        ? parsed.fallbackNotice.trim()
+        : undefined,
   };
 }
 
@@ -913,7 +919,7 @@ Respond ONLY with a valid JSON object (no extra commentary before or after) matc
 CRITICAL: Every single item in "checklist" MUST have its own matching object in "inputs" (same count and order, with "checklistItemIndex": 0, 1, 2...). Each input needs a concrete goal-specific "example" and 3 crisp "miniRubricCriteria" tailored to that assignment. Use "text" for statements/outcomes/non-goals/drafts/summaries, "table" for schedules/budgets/comparisons/vendor lists/rosters, "image" for mockups/logos/moodboards/photos/diagrams, "link" for docs/decks/repos/URLs, and "checklist" for custom lists.
 Make sure steps are ordered chronologically with increasing suggestedDueDays integers starting from 1.`;
 
-  const { text, sources, searchQueries } = await callGeminiWithSearch(prompt);
+  const { text, sources, searchQueries, fallbackNotice } = await callGeminiWithSearch(prompt);
   const parsed = parseJsonObjectLoose(text);
 
   const nowIso = new Date().toISOString();
@@ -1040,9 +1046,12 @@ Make sure steps are ordered chronologically with increasing suggestedDueDays int
     mode: 'ai',
     goal: goal.trim(),
     category,
-    summary:
-      summary ||
-      `Here is a web-researched step-by-step plan tailored to "${goal.trim()}".`,
+    summary: (() => {
+      const baseSummary =
+        summary ||
+        `Here is a step-by-step plan tailored to "${goal.trim()}".`;
+      return fallbackNotice ? `${baseSummary}\n\nNote: ${fallbackNotice}` : baseSummary;
+    })(),
     keyTakeaways,
     watchOuts,
     steps,
@@ -1074,9 +1083,10 @@ User Question: "${question.trim()}"
 
 Give a clear, direct, actionable answer in 1 short paragraph plus up to 3 crisp bullet takeaways (plain text, no JSON).`;
 
-  const { text, sources } = await callGeminiWithSearch(prompt);
+  const { text, sources, fallbackNotice } = await callGeminiWithSearch(prompt);
+  const trimmedAnswer = text.trim();
   return {
-    answer: text.trim(),
+    answer: fallbackNotice ? `${trimmedAnswer}\n\n(${fallbackNotice})` : trimmedAnswer,
     sources,
   };
 }
